@@ -72,7 +72,7 @@ class Config:
     media_link_hours: int = 72
 
     # Temperature
-    temp_sensor: str = "bme280"  # bme280 | sht31 | sim
+    temp_sensor: str = "sht31"  # sht31 | bme280 | sim
     temp_i2c_address: int | None = None
     temp_poll_sec: float = 2.0
     high_temp_f: float = 150.0
@@ -141,7 +141,7 @@ class Config:
             public_base_url=g("PUBLIC_BASE_URL", "").strip().rstrip("/"),
             media_signing_secret=g("MEDIA_SIGNING_SECRET", "").strip(),
             media_link_hours=_int(g("MEDIA_LINK_HOURS"), 72),
-            temp_sensor=g("TEMP_SENSOR", "sim" if simulate else "bme280").strip().lower(),
+            temp_sensor=g("TEMP_SENSOR", "sim" if simulate else "sht31").strip().lower(),
             temp_i2c_address=_int(g("TEMP_I2C_ADDRESS"), None),
             temp_poll_sec=_float(g("TEMP_POLL_SEC"), 2.0),
             high_temp_f=_float(g("HIGH_TEMP_F"), 150.0),

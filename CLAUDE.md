@@ -35,3 +35,20 @@ On the Pi: `bash scripts/install.sh` once, then `sudo systemctl restart garageca
 - Twilio validates the public URL it called: rebuild it from `PUBLIC_BASE_URL` + request path, not from the local request URL.
 - Times shown to the user are America/Chicago. The Pi's system time zone is set to it by install.sh.
 - Line endings are LF (`.gitattributes`); the repo is edited on Windows but runs on Linux.
+
+## Current status
+
+Code work only; hands-on setup steps live in John's Todoist, not here. Update this section when something gets verified on the Pi.
+
+**Verified (off the Pi only, 2026-12-05):** `pytest` passes (20 tests: alert logic, config, signed links, TwiML, alarm escalation and ack, retention, daily-check timing, a simulated end-to-end run). `SIMULATE=true` runs the web page, MJPEG stream and dry-run texts on a PC.
+
+**Not yet run on real hardware:**
+- picamera2 pipeline: H.264 on main + MJPEG on lores at the same time, `CircularOutput2`/`PyavOutput` clips, snapshots from `RGB888` main (colour order), Camera Module 3 autofocus. Most likely to need fixes.
+- Motion tuning (`MOTION_PIXEL_THRESHOLD`, `MOTION_AREA_PCT`) with the IR light at night, and PIR + camera agreement timing (2 s window).
+- SHT31/BME280 reads through Blinka; siren relay and PIR through gpiozero on Bookworm/Trixie.
+- Live Twilio: MMS picture fetch through the tunnel and Access bypass, call TwiML and the `/twilio/ack` signature check behind Cloudflare, `/twilio/sms` reply-OK.
+- `scripts/install.sh` and the systemd unit on a fresh Pi OS.
+
+**Known gaps / ideas:**
+- No check of the `Cf-Access-Jwt-Assertion` header; the app relies on binding to 127.0.0.1 and Cloudflare Access.
+- If the service starts after noon and today's check hasn't gone out, it sends the daily check right away.
