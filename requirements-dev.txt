@@ -1,0 +1,7 @@
+# For running tests and SIMULATE=true on a PC (Windows, Mac or Linux).
+flask>=3.0
+twilio>=9.0
+python-dotenv>=1.0
+numpy>=1.24
+pillow>=10.0
+pytest>=8.0

@@ -1,0 +1,22 @@
+# Installed by scripts/install.sh, which fills in __REPO__ and __USER__.
+[Unit]
+Description=garagecam temperature alarm, motion camera and live view
+After=network-online.target local-fs.target
+Wants=network-online.target
+# Wait for the USB SSD. Change if DATA_DIR is somewhere else.
+RequiresMountsFor=/mnt/ssd
+
+[Service]
+User=__USER__
+WorkingDirectory=__REPO__
+Environment=PYTHONPATH=__REPO__/src
+Environment=PYTHONUNBUFFERED=1
+ExecStart=__REPO__/.venv/bin/python -m garagecam
+Restart=always
+RestartSec=10
+# Make sure the siren relay is released if the service dies.
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

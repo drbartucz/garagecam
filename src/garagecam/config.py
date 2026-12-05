@@ -1,0 +1,207 @@
+"""Settings, read from environment variables (usually loaded from .env).
+
+Every setting has a default except the Twilio credentials and phone numbers.
+See .env.example for a commented list.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Mapping
+
+E164 = re.compile(r"^\+[1-9]\d{6,14}$")
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def _bool(value: str | None, default: bool) -> bool:
+    if value is None or value.strip() == "":
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _float(value: str | None, default: float | None) -> float | None:
+    if value is None or value.strip() == "":
+        return default
+    return float(value)
+
+
+def _int(value: str | None, default: int | None) -> int | None:
+    if value is None or value.strip() == "":
+        return default
+    return int(value, 0)  # base 0 allows 0x76 for I2C addresses
+
+
+def parse_phone_numbers(raw: str | None) -> list[str]:
+    """Parse a comma or semicolon separated list of E.164 numbers."""
+    if not raw:
+        return []
+    numbers = []
+    for part in re.split(r"[,;]", raw):
+        if not part:
+            continue
+        part = part.strip()
+        cleaned = re.sub(r"[\s()\-.]", "", part)
+        if not E164.match(cleaned):
+            raise ConfigError(
+                f"Phone number {part!r} is not in E.164 form, e.g. +16125551234"
+            )
+        if cleaned not in numbers:
+            numbers.append(cleaned)
+    return numbers
+
+
+@dataclass
+class Config:
+    # Twilio
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_from_number: str = ""
+    alert_numbers: list[str] = field(default_factory=list)
+    call_numbers: list[str] = field(default_factory=list)
+    dry_run: bool = False  # log texts and calls instead of sending them
+
+    # Public URL through the Cloudflare Tunnel (needed for MMS pictures and call acks)
+    public_base_url: str = ""
+    media_signing_secret: str = ""
+    media_link_hours: int = 72
+
+    # Temperature
+    temp_sensor: str = "bme280"  # bme280 | sht31 | sim
+    temp_i2c_address: int | None = None
+    temp_poll_sec: float = 2.0
+    high_temp_f: float = 150.0
+    high_temp_reset_f: float = 10.0  # re-arm once it drops this far below high_temp_f
+    rise_rate_f_per_min: float = 15.0
+    rise_window_sec: float = 60.0
+    low_temp_f: float | None = None  # blank = no freeze alert
+    sensor_fail_count: int = 15  # consecutive failed reads before texting
+
+    # Motion and camera
+    camera: str = "picamera2"  # picamera2 | sim
+    motion_source: str = "both"  # camera | pir | either | both
+    pir_gpio: int = 17
+    motion_pixel_threshold: int = 25
+    motion_area_pct: float = 1.0
+    motion_text_cooldown_min: float = 10.0
+    clip_pre_sec: float = 5.0
+    clip_post_sec: float = 10.0
+    clip_max_sec: float = 120.0
+    video_width: int = 1280
+    video_height: int = 720
+    video_fps: int = 15
+    camera_hflip: bool = False
+    camera_vflip: bool = False
+
+    # Alarm escalation
+    siren_enabled: bool = True
+    siren_gpio: int = 27
+    siren_active_high: bool = True
+    siren_max_sec: float = 300.0
+    calls_enabled: bool = True
+    call_repeat_min: float = 3.0
+    call_max_rounds: int = 20
+
+    # Schedules
+    timezone: str = "America/Chicago"
+    daily_check_time: str = "12:00"
+    healthcheck_url: str = ""
+    healthcheck_interval_sec: float = 300.0
+
+    # Storage
+    data_dir: Path = Path("/mnt/ssd/garagecam")
+    retention_days: int = 30
+    min_free_gb: float = 5.0
+
+    # Web
+    web_host: str = "127.0.0.1"
+    web_port: int = 8080
+
+    simulate: bool = False
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "Config":
+        e = dict(os.environ if env is None else env)
+        g = e.get
+        simulate = _bool(g("SIMULATE"), False)
+        alert = parse_phone_numbers(g("ALERT_PHONE_NUMBERS"))
+        calls = parse_phone_numbers(g("CALL_PHONE_NUMBERS")) or list(alert)
+        cfg = cls(
+            twilio_account_sid=g("TWILIO_ACCOUNT_SID", "").strip(),
+            twilio_auth_token=g("TWILIO_AUTH_TOKEN", "").strip(),
+            twilio_from_number=g("TWILIO_FROM_NUMBER", "").strip(),
+            alert_numbers=alert,
+            call_numbers=calls,
+            dry_run=_bool(g("DRY_RUN"), simulate),
+            public_base_url=g("PUBLIC_BASE_URL", "").strip().rstrip("/"),
+            media_signing_secret=g("MEDIA_SIGNING_SECRET", "").strip(),
+            media_link_hours=_int(g("MEDIA_LINK_HOURS"), 72),
+            temp_sensor=g("TEMP_SENSOR", "sim" if simulate else "bme280").strip().lower(),
+            temp_i2c_address=_int(g("TEMP_I2C_ADDRESS"), None),
+            temp_poll_sec=_float(g("TEMP_POLL_SEC"), 2.0),
+            high_temp_f=_float(g("HIGH_TEMP_F"), 150.0),
+            high_temp_reset_f=_float(g("HIGH_TEMP_RESET_F"), 10.0),
+            rise_rate_f_per_min=_float(g("RISE_RATE_F_PER_MIN"), 15.0),
+            rise_window_sec=_float(g("RISE_WINDOW_SEC"), 60.0),
+            low_temp_f=_float(g("LOW_TEMP_F"), None),
+            sensor_fail_count=_int(g("SENSOR_FAIL_COUNT"), 15),
+            camera=g("CAMERA", "sim" if simulate else "picamera2").strip().lower(),
+            motion_source=g("MOTION_SOURCE", "both").strip().lower(),
+            pir_gpio=_int(g("PIR_GPIO"), 17),
+            motion_pixel_threshold=_int(g("MOTION_PIXEL_THRESHOLD"), 25),
+            motion_area_pct=_float(g("MOTION_AREA_PCT"), 1.0),
+            motion_text_cooldown_min=_float(g("MOTION_TEXT_COOLDOWN_MIN"), 10.0),
+            clip_pre_sec=_float(g("CLIP_PRE_SEC"), 5.0),
+            clip_post_sec=_float(g("CLIP_POST_SEC"), 10.0),
+            clip_max_sec=_float(g("CLIP_MAX_SEC"), 120.0),
+            video_width=_int(g("VIDEO_WIDTH"), 1280),
+            video_height=_int(g("VIDEO_HEIGHT"), 720),
+            video_fps=_int(g("VIDEO_FPS"), 15),
+            camera_hflip=_bool(g("CAMERA_HFLIP"), False),
+            camera_vflip=_bool(g("CAMERA_VFLIP"), False),
+            siren_enabled=_bool(g("SIREN_ENABLED"), True),
+            siren_gpio=_int(g("SIREN_GPIO"), 27),
+            siren_active_high=_bool(g("SIREN_ACTIVE_HIGH"), True),
+            siren_max_sec=_float(g("SIREN_MAX_SEC"), 300.0),
+            calls_enabled=_bool(g("CALLS_ENABLED"), True),
+            call_repeat_min=_float(g("CALL_REPEAT_MIN"), 3.0),
+            call_max_rounds=_int(g("CALL_MAX_ROUNDS"), 20),
+            timezone=g("TIMEZONE", "America/Chicago").strip(),
+            daily_check_time=g("DAILY_CHECK_TIME", "12:00").strip(),
+            healthcheck_url=g("HEALTHCHECK_URL", "").strip(),
+            healthcheck_interval_sec=_float(g("HEALTHCHECK_INTERVAL_SEC"), 300.0),
+            data_dir=Path(g("DATA_DIR", "./data" if simulate else "/mnt/ssd/garagecam")),
+            retention_days=_int(g("RETENTION_DAYS"), 30),
+            min_free_gb=_float(g("MIN_FREE_GB"), 5.0),
+            web_host=g("WEB_HOST", "127.0.0.1").strip(),
+            web_port=_int(g("WEB_PORT"), 8080),
+            simulate=simulate,
+        )
+        cfg.validate()
+        return cfg
+
+    def validate(self) -> None:
+        problems = []
+        if not self.dry_run:
+            for name in ("twilio_account_sid", "twilio_auth_token", "twilio_from_number"):
+                if not getattr(self, name):
+                    problems.append(f"{name.upper()} is required unless DRY_RUN=true")
+            if not self.alert_numbers:
+                problems.append("ALERT_PHONE_NUMBERS needs at least one number")
+        if self.public_base_url and not self.media_signing_secret:
+            problems.append("MEDIA_SIGNING_SECRET is required when PUBLIC_BASE_URL is set")
+        if self.motion_source not in {"camera", "pir", "either", "both"}:
+            problems.append("MOTION_SOURCE must be camera, pir, either or both")
+        if self.temp_sensor not in {"bme280", "sht31", "sim"}:
+            problems.append("TEMP_SENSOR must be bme280, sht31 or sim")
+        if self.camera not in {"picamera2", "sim"}:
+            problems.append("CAMERA must be picamera2 or sim")
+        if not re.match(r"^\d{1,2}:\d{2}$", self.daily_check_time):
+            problems.append("DAILY_CHECK_TIME must look like 12:00")
+        if problems:
+            raise ConfigError("; ".join(problems))

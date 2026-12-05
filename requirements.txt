@@ -1,0 +1,9 @@
+# Installed into a venv made with --system-site-packages on the Pi.
+# picamera2, numpy, Pillow and gpiozero come from apt (see scripts/install.sh), so they
+# are not listed here: a pip copy of numpy can break picamera2.
+flask>=3.0
+twilio>=9.0
+python-dotenv>=1.0
+adafruit-blinka>=8.0
+adafruit-circuitpython-bme280>=2.6
+adafruit-circuitpython-sht31d>=2.3

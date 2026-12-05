@@ -1,2 +1,134 @@
 # garagecam
-Monitor the temperature and camera in a detached garage
+
+Monitor the temperature and camera in a detached garage with a Raspberry Pi 4B.
+
+- **Fire and heat alarm.** Above **150°F**, or a rise of **15°F per minute or faster**, it texts everyone a picture, sounds a siren in the garage, and **phones everyone every 3 minutes until someone presses 1**. You can also silence it by replying `OK` to the text or from the web page.
+- **Motion.** Motion texts a picture (at most one text every 10 minutes) and saves a video clip that starts 5 seconds before the motion.
+- **Daily check.** At **12:00 noon Central** every day you get a text with a picture, the temperature, the 24-hour low and high, motion count, disk space, WiFi signal and Pi health.
+- **Offline alert.** The Pi checks in with [Healthchecks.io](https://healthchecks.io) every 5 minutes. If power or WiFi goes out, Healthchecks.io alerts you, because the Pi can't.
+- **Live view.** A live camera page at `https://garagecam.bartucz.com`, behind a Cloudflare login, through a Cloudflare Tunnel. No router ports are opened.
+- **30 days** of clips, pictures, temperature logs and events are kept on a USB SSD.
+
+All thresholds and timings are settings in `.env` (see [.env.example](.env.example)).
+
+## Parts list
+
+Prices are rough and change often.
+
+| Part | Notes | Approx. |
+|---|---|---|
+| Raspberry Pi 4B (2 GB or more) | | $45–55 |
+| Official 5.1 V 3 A USB-C power supply | Under-voltage causes odd failures. | $8 |
+| Raspberry Pi Camera Module 3 **NoIR** (wide is nice for a garage) | Pi 4 needs the standard 15-pin cable that comes with it. | $25–35 |
+| 850 nm IR illuminator with built-in light sensor (12 V) | Night vision for the NoIR camera. Has its own power. | $15–25 |
+| Temperature sensor: **SHT31** breakout (or BME280) | SHT31 is rated to 257°F, BME280 to 185°F. Both are fine for a 150°F alarm. | $10–15 |
+| PIR motion sensor (HC-SR501 or Adafruit PIR) | Motion counts only when the camera and the PIR agree (`MOTION_SOURCE=both`, the default), which cuts false alarms from bugs, shadows and headlights. | $5–10 |
+| 1-channel 5 V relay module, **active-high** trigger | Switches the siren. See the wiring note. | $5–8 |
+| 12 V piezo siren, 110–120 dB, plus 12 V 2 A power supply | | $15–25 |
+| 128 GB or larger USB 3 SSD or a quality USB flash drive | 30 days of clips. SD cards wear out under constant writes. | $20–30 |
+| Case with ventilation, mounted away from heat sources | The Pi itself should stay under ~120°F air temperature in normal use. | $10–15 |
+| **Network: 2× Ubiquiti NanoStation 5AC Loco** (or similar point-to-point bridge pair) | For 150 ft line of sight this is far more reliable than a WiFi dongle through a window. One at the house plugged into your router, one at the garage plugged into the Pi's Ethernet port. | ~$100 pair |
+| Alternative: USB WiFi adapter with external antenna (Alfa AWUS036ACM) | Cheaper, works if the house WiFi reaches the garage window. | $35–45 |
+
+## Wiring
+
+Pin numbers are the physical pins on the 40-pin header.
+
+```
+Temperature sensor (I2C)          PIR sensor                Siren relay module
+  VIN  -> pin 1  (3.3 V)            VCC -> pin 2  (5 V)       VCC -> pin 4  (5 V)
+  GND  -> pin 6                     GND -> pin 9              GND -> pin 14
+  SDA  -> pin 3  (GPIO2)            OUT -> pin 11 (GPIO17)    IN  -> pin 13 (GPIO27)
+  SCL  -> pin 5  (GPIO3)
+                                                              Relay COM/NO switches +12 V to the siren.
+```
+
+- Put the temperature sensor 1–2 m from the Pi on a cable, near the ceiling where heat collects, so the Pi's own warmth doesn't skew it.
+- Use an **active-high** relay module, or set `SIREN_ACTIVE_HIGH=false` for an active-low one. GPIO27 is pulled low at boot, so an active-low relay would sound the siren every time the Pi boots until the service starts.
+- Never run the siren's 12 V through the Pi. The relay only switches the separate 12 V supply.
+- The HC-SR501 output is 3.3 V, so it connects straight to the Pi.
+- The IR illuminator runs on its own 12 V supply and turns itself on in the dark.
+
+## Setup
+
+### 1. Raspberry Pi
+
+1. Flash **Raspberry Pi OS Lite (64-bit)** with Raspberry Pi Imager. In its settings set the hostname (`garagecam`), your user, WiFi (or skip it if you use the bridge's Ethernet), and turn on SSH.
+2. Plug in the SSD and mount it at `/mnt/ssd`:
+   ```bash
+   sudo mkfs.ext4 -L garagessd /dev/sda1        # erases the drive
+   sudo mkdir -p /mnt/ssd
+   echo 'LABEL=garagessd /mnt/ssd ext4 defaults,nofail,noatime 0 2' | sudo tee -a /etc/fstab
+   sudo mount -a && sudo mkdir -p /mnt/ssd/garagecam && sudo chown $USER /mnt/ssd/garagecam
+   ```
+3. Get the code and install:
+   ```bash
+   sudo apt install -y git
+   git clone https://github.com/drbartucz/garagecam.git && cd garagecam
+   bash scripts/install.sh
+   ```
+4. Check the hardware: `rpicam-hello --list-cameras` should list the camera, and `i2cdetect -y 1` should show `44` (SHT31) or `76`/`77` (BME280).
+
+### 2. Twilio
+
+1. In `.env`, set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, and `ALERT_PHONE_NUMBERS` (comma separated, like `+16125551234,+16125555678`).
+2. Optional, to silence an alarm by replying `OK`: in the Twilio console open your number (or its Messaging Service), and under "A message comes in" set **Webhook, HTTP POST** to `https://garagecam.bartucz.com/twilio/sms`. Skip this if that number already uses a webhook for something else.
+3. Calls need no Twilio setup. The Pi passes the call script to Twilio directly, and Twilio reports the keypress to `https://garagecam.bartucz.com/twilio/ack`.
+4. Test: `.venv/bin/python -m garagecam --test-text`.
+
+Texts with pictures (MMS) are only sent to US and Canadian numbers by Twilio.
+
+### 3. Cloudflare Tunnel and login
+
+1. In the Cloudflare dashboard go to **Zero Trust → Networks → Tunnels → Create a tunnel** (type *Cloudflared*), name it `garagecam`, choose Debian / arm64, and run the install command it shows on the Pi. That installs `cloudflared` as a service.
+2. In the tunnel's **Public hostname** tab add `garagecam.bartucz.com` → service **HTTP** `localhost:8080`.
+3. In **Zero Trust → Access → Applications**, add a **Self-hosted** application for `garagecam.bartucz.com` with an **Allow** policy for your email address(es). This is the login in front of the live view.
+4. Add a second **Self-hosted** application for the same domain with **paths** `m/` and `twilio/`, with a **Bypass** policy for *Everyone*. Twilio must reach these without logging in. They are still protected: `/m/` links are signed and expire, and `/twilio/` requests must carry Twilio's signature.
+5. Open `https://garagecam.bartucz.com`, log in, and you should see the live view.
+
+### 4. Offline alert (Healthchecks.io)
+
+1. Create a free account and a check with **period 5 minutes** and **grace 10 minutes**.
+2. Put its ping URL in `HEALTHCHECK_URL`.
+3. Add the notification methods you want (email, phone app, SMS). The Pi also reports "fail" while the sensor is broken or an alarm is active.
+
+### 5. Start it
+
+```bash
+sudo systemctl start garagecam
+journalctl -u garagecam -f
+```
+
+Then test it from the web page (Test siren, Send test text, Send daily check now). To test the heat alarm, warm the sensor with a hair dryer: the 15°F per minute rule should trip in about a minute.
+
+## Trying it on a PC
+
+```bash
+pip install -r requirements-dev.txt
+pip install -e . --no-deps
+pytest
+```
+
+To run it with a fake sensor and camera, make a `.env` with `SIMULATE=true` and `ALERT_PHONE_NUMBERS=+16125551234`, then run `python -m garagecam` and open http://127.0.0.1:8080. Texts and calls are only logged. Write `155` into `data/sim_temp_f` to set off the alarm.
+
+## How it decides
+
+- **High temperature:** two readings in a row at or above `HIGH_TEMP_F`. It re-arms once the temperature drops 10°F below the limit.
+- **Rapid rise:** the best-fit slope of the last 60 seconds of readings (taken every 2 seconds, with a 3-reading median to ignore a single bad read) is at or above `RISE_RATE_F_PER_MIN`.
+- **Both escalate:** text with picture, siren (shuts off by itself after 5 minutes), and calls to everyone every 3 minutes for up to 20 rounds until acknowledged.
+- **Sensor failure:** 15 failed reads in a row (30 seconds) sends a text, since a fire can also melt the sensor wire.
+- **Motion:** the camera compares each frame to the one before. More than 1% of the picture changing counts, and whole-picture changes such as lights switching on are ignored. By default the PIR sensor must also see motion within the same 2 seconds. Set `MOTION_SOURCE=camera` to run without a PIR.
+
+## Files
+
+```
+src/garagecam/   the service (see CLAUDE.md for a map)
+tests/           pytest tests, no hardware needed
+deploy/          systemd unit
+scripts/         install.sh for the Pi
+.env.example     every setting, with defaults
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE).

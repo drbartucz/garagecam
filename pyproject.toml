@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "garagecam"
+version = "0.1.0"
+description = "Garage temperature alarm, motion camera and live view for a Raspberry Pi 4B"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+
+[project.scripts]
+garagecam = "garagecam.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# One-time setup on Raspberry Pi OS (Bookworm or Trixie, 64-bit). Run from the repo:
+#   bash scripts/install.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+REPO="$(pwd)"
+RUN_AS="${SUDO_USER:-$USER}"
+
+echo "== System packages"
+sudo apt-get update
+sudo apt-get install -y python3-venv python3-picamera2 python3-av python3-numpy python3-pil \
+  python3-gpiozero python3-lgpio i2c-tools ffmpeg
+
+echo "== Enable I2C, set time zone, add $RUN_AS to hardware groups"
+sudo raspi-config nonint do_i2c 0
+sudo timedatectl set-timezone America/Chicago
+sudo usermod -aG video,gpio,i2c "$RUN_AS"
+
+echo "== Python packages"
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install --upgrade pip
+.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -e . --no-deps
+
+if [ ! -f .env ]; then
+  cp .env.example .env
+  chmod 600 .env
+  SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+  sed -i "s|^MEDIA_SIGNING_SECRET=.*|MEDIA_SIGNING_SECRET=$SECRET|" .env
+  echo "Created .env with a random MEDIA_SIGNING_SECRET. Fill in the Twilio settings next."
+fi
+
+echo "== systemd service"
+sed "s|__REPO__|$REPO|g; s|__USER__|$RUN_AS|g" deploy/garagecam.service \
+  | sudo tee /etc/systemd/system/garagecam.service > /dev/null
+sudo systemctl daemon-reload
+sudo systemctl enable garagecam
+
+cat <<MSG
+
+Done. Next:
+  1. nano .env                                  (Twilio, phone numbers, sensor type)
+  2. .venv/bin/python -m garagecam --check-config
+  3. .venv/bin/python -m garagecam --test-text
+  4. sudo systemctl start garagecam && journalctl -u garagecam -f
+Log out and back in (or reboot) first so the new group membership applies.
+MSG
