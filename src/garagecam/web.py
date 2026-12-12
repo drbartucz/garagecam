@@ -5,18 +5,19 @@ Behind Cloudflare Access (login required):
   /stream.mjpg     live MJPEG stream
   /api/status      status as JSON
   /files/...       saved clips and snapshots
-  POST /ack, /siren-test, /test-text, /daily-check
+  POST /ack, /siren-on, /siren-off, /siren-test, /test-text, /daily-check
 
 Open to the internet (Cloudflare Access bypass), each checked another way:
   /m/<path>        pictures for MMS; HMAC-signed links that expire
   /twilio/ack      Twilio call keypress; Twilio request signature checked
-  /twilio/sms      reply OK to silence; Twilio request signature checked
+  /twilio/sms      reply SIREN, OFF or OK; Twilio signature and sender number checked
 """
 
 from __future__ import annotations
 
 import logging
 from pathlib import Path
+from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 
 from flask import Flask, Response, abort, jsonify, redirect, render_template_string, request, send_from_directory
@@ -37,12 +38,18 @@ PAGE = """<!doctype html>
  .card{background:#222;border-radius:6px;padding:10px} .card b{display:block;font-size:1.4em}
  .alarm{background:#b00020;padding:12px;border-radius:6px;font-weight:bold}
  button{font-size:1em;padding:10px 14px;margin:4px 4px 4px 0;border:0;border-radius:6px;cursor:pointer}
- .ack{background:#ffcc00} a{color:#8cf} details{margin-top:12px}
+ .ack{background:#ffcc00} .siren{background:#d32f2f;color:#fff} .sirenbar{background:#5a0010;padding:12px;border-radius:6px;margin:12px 0} a{color:#8cf} details{margin-top:12px}
 </style></head><body><main>
 <h1>Garage cam</h1>
 {% if s.alarm.active %}<div class="alarm">ALARM: {{ s.alarm.message }}
  <form method="post" action="ack"><button class="ack">Acknowledge and silence</button></form></div>{% endif %}
 <img class="live" src="stream.mjpg" alt="Live garage camera">
+{% if siren_enabled %}<div class="sirenbar">
+ {% if s.alarm.siren_on %}<b>Siren is sounding.</b>
+  <form method="post" action="siren-off" style="display:inline"><button class="ack">Stop siren</button></form>
+ {% else %}<form method="post" action="siren-on" onsubmit="return confirm('Sound the garage siren now?')">
+  <button class="siren">Sound siren</button> stops by itself after {{ siren_minutes }} min</form>
+ {% endif %}</div>{% endif %}
 <div class="grid">
  <div class="card">Temperature<b>{{ s.temp_f if s.temp_f is not none else "--" }}°F</b>alarm at {{ s.high_temp_f|int }}°F</div>
  <div class="card">Rising<b>{{ s.rate_f_per_min }}°F/min</b>alarm at {{ s.rise_rate_f_per_min|int }}</div>
@@ -69,6 +76,16 @@ def twiml(text: str) -> Response:
     return Response(f"<Response><Say>{escape(text)}</Say></Response>", mimetype="text/xml")
 
 
+# Words Twilio's opt-out handling answers on its own; don't send help on top.
+TWILIO_KEYWORDS = {"stop", "stopall", "unsubscribe", "cancel", "end", "quit", "start", "unstop",
+                   "yes", "help", "info", "revoke", "optout"}
+
+
+def twiml_message(text: str) -> Response:
+    """Reply only to the person who texted."""
+    return Response(f"<Response><Message>{escape(text)}</Message></Response>", mimetype="text/xml")
+
+
 def create_app(gc) -> Flask:
     cfg = gc.cfg
     data_dir = Path(cfg.data_dir).resolve()
@@ -85,10 +102,21 @@ def create_app(gc) -> Flask:
     def who() -> str:
         return request.headers.get("Cf-Access-Authenticated-User-Email") or "the web page"
 
+    @app.before_request
+    def same_site_posts_only():
+        # Access login cookies ride along on cross-site requests, so a page elsewhere could
+        # otherwise press these buttons for you. Browsers send Origin on every POST.
+        if request.method == "POST" and not request.path.startswith("/twilio/"):
+            origin = request.headers.get("Origin")
+            if origin and urlsplit(origin).netloc not in (request.host, urlsplit(cfg.public_base_url).netloc):
+                log.warning("Rejected cross-site POST to %s from %s", request.path, origin)
+                abort(403)
+
     @app.get("/")
     def index():
         return render_template_string(PAGE, s=gc.status(), clips=gc.storage.list_clips(),
-                                      days=cfg.retention_days, simulate=cfg.simulate)
+                                      days=cfg.retention_days, simulate=cfg.simulate,
+                                      siren_enabled=cfg.siren_enabled, siren_minutes=f"{cfg.siren_max_sec / 60:g}")
 
     @app.get("/api/status")
     def api_status():
@@ -112,6 +140,16 @@ def create_app(gc) -> Flask:
     @app.post("/ack")
     def ack():
         gc.alarm.acknowledge(who())
+        return redirect("./")
+
+    @app.post("/siren-on")
+    def siren_on():
+        gc.alarm.sound_siren(who())
+        return redirect("./")
+
+    @app.post("/siren-off")
+    def siren_off():
+        gc.alarm.silence(who())
         return redirect("./")
 
     @app.post("/siren-test")
@@ -164,10 +202,21 @@ def create_app(gc) -> Flask:
         if not twilio_ok():
             abort(403)
         sender = request.form.get("From", "")
-        body = request.form.get("Body", "").strip().lower()
+        word = (request.form.get("Body", "").strip().lower().split() or [""])[0].strip(".!")
+        if sender not in cfg.alert_numbers:
+            return Response("<Response/>", mimetype="text/xml")
         # Not "STOP": Twilio treats that as an opt-out from all texts.
-        if sender in cfg.alert_numbers and body.split()[:1] in (["ok"], ["ack"], ["silence"]):
-            gc.alarm.acknowledge(sender)
+        if word == "siren":
+            if not gc.alarm.sound_siren(sender):
+                return twiml_message("The siren is turned off in settings (SIREN_ENABLED).")
+        elif word in ("off", "ok", "ack", "silence", "quiet"):
+            if gc.alarm.silence(sender) is None:
+                return twiml_message("Nothing is sounding. Reply SIREN to sound the siren.")
+        elif word in TWILIO_KEYWORDS:
+            pass  # Twilio answers these itself
+        else:
+            return twiml_message("Reply SIREN to sound the garage siren, or OFF to stop it "
+                                 "(OK also acknowledges an alarm).")
         return Response("<Response/>", mimetype="text/xml")
 
     return app

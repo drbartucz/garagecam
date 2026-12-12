@@ -19,7 +19,7 @@ On the Pi: `bash scripts/install.sh` once, then `sudo systemctl restart garageca
 - `config.py` – every setting, from env vars. Add new settings here, in `.env.example`, and in the README if user-facing.
 - `temperature.py` – sensors (BME280, SHT31, Sim) and `TempMonitor`, the pure alert logic (high, rapid rise, low, sensor failure).
 - `camera.py` – picamera2 pipeline (H.264 on main into `CircularOutput2` for pre-motion clips, MJPEG on lores for the live view), `SimCamera`, `MotionDetector`.
-- `alarm.py` – `AlarmManager`: text, siren, call rounds until acknowledged.
+- `alarm.py` – `AlarmManager`: text, siren, call rounds until acknowledged; remote siren on/off (`sound_siren`, `silence`).
 - `notify.py` – Twilio texts/calls, TwiML, HMAC-signed expiring picture links.
 - `gpio.py` – siren relay (auto-off timer) and PIR via gpiozero.
 - `storage.py` – file layout under DATA_DIR, event/temperature logs, state.json, retention cleanup.
@@ -40,15 +40,15 @@ On the Pi: `bash scripts/install.sh` once, then `sudo systemctl restart garageca
 
 Code work only; hands-on setup steps live in John's Todoist, not here. Update this section when something gets verified on the Pi.
 
-**Verified (off the Pi only, 2026-12-05):** `pytest` passes (20 tests: alert logic, config, signed links, TwiML, alarm escalation and ack, retention, daily-check timing, a simulated end-to-end run). `SIMULATE=true` runs the web page, MJPEG stream and dry-run texts on a PC.
+**Verified (off the Pi only, 2026-12-05):** `pytest` passes (24 tests: alert logic, config, signed links, TwiML, alarm escalation and ack, retention, daily-check timing, a simulated end-to-end run, remote siren by text reply and web button). `SIMULATE=true` runs the web page, MJPEG stream and dry-run texts on a PC.
 
 **Not yet run on real hardware:**
 - picamera2 pipeline: H.264 on main + MJPEG on lores at the same time, `CircularOutput2`/`PyavOutput` clips, snapshots from `RGB888` main (colour order), Camera Module 3 autofocus. Most likely to need fixes.
 - Motion tuning (`MOTION_PIXEL_THRESHOLD`, `MOTION_AREA_PCT`) with the IR light at night, and PIR + camera agreement timing (2 s window).
 - SHT31/BME280 reads through Blinka; siren relay and PIR through gpiozero on Bookworm/Trixie.
-- Live Twilio: MMS picture fetch through the tunnel and Access bypass, call TwiML and the `/twilio/ack` signature check behind Cloudflare, `/twilio/sms` reply-OK.
+- Live Twilio: MMS picture fetch through the tunnel and Access bypass, call TwiML and the `/twilio/ack` signature check behind Cloudflare, `/twilio/sms` replies (OK, SIREN, OFF) and the TwiML `<Message>` help replies.
 - `scripts/install.sh` and the systemd unit on a fresh Pi OS.
 
 **Known gaps / ideas:**
-- No check of the `Cf-Access-Jwt-Assertion` header; the app relies on binding to 127.0.0.1 and Cloudflare Access.
+- No check of the `Cf-Access-Jwt-Assertion` header; the app relies on binding to 127.0.0.1 and Cloudflare Access. Web POSTs are refused when `Origin` is another site (CSRF guard).
 - If the service starts after noon and today's check hasn't gone out, it sends the daily check right away.

@@ -4,6 +4,7 @@ Monitor the temperature and camera in a detached garage with a Raspberry Pi 4B.
 
 - **Fire and heat alarm.** Above **150°F**, or a rise of **15°F per minute or faster**, it texts everyone a picture, sounds a siren in the garage, and **phones everyone every 3 minutes until someone presses 1**. You can also silence it by replying `OK` to the text or from the web page.
 - **Motion.** Motion texts a picture (at most one text every 10 minutes) and saves a video clip that starts 5 seconds before the motion.
+- **Remote siren.** If a motion picture shows someone who shouldn't be there, reply `SIREN` to any garage text, or press **Sound siren** on the live view page. Reply `OFF` (or press **Stop siren**) to silence it; it shuts off by itself after 5 minutes (`SIREN_MAX_SEC`). Everyone on the alert list gets a text saying who turned it on or off.
 - **Daily check.** At **12:00 noon Central** every day you get a text with a picture, the temperature, the 24-hour low and high, motion count, disk space, WiFi signal and Pi health.
 - **Offline alert.** The Pi checks in with [Healthchecks.io](https://healthchecks.io) every 5 minutes. If power or WiFi goes out, Healthchecks.io alerts you, because the Pi can't.
 - **Live view.** A live camera page at `https://garagecam.bartucz.com`, behind a Cloudflare login, through a Cloudflare Tunnel. No router ports are opened.
@@ -72,7 +73,7 @@ Temperature sensor (I2C)          PIR sensor                Siren relay module
 ### 2. Twilio
 
 1. In `.env`, set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, and `ALERT_PHONE_NUMBERS` (comma separated, like `+16125551234,+16125555678`).
-2. Optional, to silence an alarm by replying `OK`: in the Twilio console open your number (or its Messaging Service), and under "A message comes in" set **Webhook, HTTP POST** to `https://garagecam.bartucz.com/twilio/sms`. Skip this if that number already uses a webhook for something else.
+2. For text replies (`SIREN`, `OFF`, `OK`): in the Twilio console open your number (or its Messaging Service), and under "A message comes in" set **Webhook, HTTP POST** to `https://garagecam.bartucz.com/twilio/sms`. Only replies from `ALERT_PHONE_NUMBERS` with a valid Twilio signature are acted on. Don't use `STOP`: Twilio treats it as unsubscribing from all texts (reply `START` to undo that). If the number already uses a webhook for something else, the remote siren still works from the web page.
 3. Calls need no Twilio setup. The Pi passes the call script to Twilio directly, and Twilio reports the keypress to `https://garagecam.bartucz.com/twilio/ack`.
 4. Test: `.venv/bin/python -m garagecam --test-text`.
 

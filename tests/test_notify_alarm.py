@@ -33,6 +33,8 @@ class FakeNotifier:
 
 class FakeSiren:
     is_on = False
+    enabled = True
+    max_sec = 300.0
 
     def on(self, seconds=None):
         self.is_on = True
@@ -77,3 +79,28 @@ def test_second_trigger_only_texts():
     am.trigger("rapid_rise", "Rising")
     am.trigger("high", "Hot")
     assert "still active" in n.texts[-1]
+
+
+def test_remote_siren_on_and_off():
+    am, n, s = make()
+    assert am.silence("+1") is None  # nothing sounding
+    assert am.sound_siren("+1")
+    assert s.is_on and not am.active and not n.calls
+    assert "ON by +1" in n.texts[-1] and "5 min" in n.texts[-1]
+    assert am.silence("+2") == "siren"
+    assert not s.is_on and "off by +2" in n.texts[-1]
+
+
+def test_silence_during_alarm_acknowledges_it():
+    am, n, s = make(call_max_rounds=1000)
+    am.cfg.call_repeat_min = 1
+    am.trigger("high", "Hot")
+    am.sound_siren("+1")
+    assert am.silence("+1") == "alarm"
+    assert not am.active and not s.is_on and "acknowledged by +1" in n.texts[-1]
+
+
+def test_siren_disabled():
+    am, n, s = make()
+    s.enabled = False
+    assert not am.sound_siren("+1") and not n.texts

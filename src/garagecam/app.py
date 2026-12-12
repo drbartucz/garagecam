@@ -149,9 +149,12 @@ class GarageCam:
         self.last_motion_text = time.time()
         when = f"{datetime.now(self.tz):%I:%M %p}".lstrip("0")
         picture = self.snapshot("motion")
+        body = f"Motion in the garage at {when}. Clip saved. Live: {self.cfg.public_base_url or 'n/a'}"
+        if self.cfg.siren_enabled:
+            body += " Reply SIREN to sound the siren."
         threading.Thread(
             target=self.notifier.text,
-            args=(f"Motion in the garage at {when}. Clip saved. Live: {self.cfg.public_base_url or 'n/a'}", picture),
+            args=(body, picture),
             daemon=True,
         ).start()
 

@@ -1,5 +1,9 @@
 """Alarm escalation: text everyone, sound the siren, and keep calling until someone
 presses 1 on a call, replies OK to a text, or presses Acknowledge on the web page.
+
+Also the remote siren: reply SIREN to a text or press Sound siren on the web page
+(for example after a motion picture shows someone who shouldn't be there), and
+reply OFF or press Stop siren to silence it. It still shuts off after SIREN_MAX_SEC.
 """
 
 from __future__ import annotations
@@ -97,6 +101,29 @@ class AlarmManager:
         self.events_log("alarm_ack", alarm_id=state.id, by=by)
         self.notifier.text(f"Garage alarm acknowledged by {by}. Siren off, calls stopped.")
         return True
+
+    def sound_siren(self, by: str) -> bool:
+        """Turn the siren on by hand. Runs until silenced or SIREN_MAX_SEC passes."""
+        if not self.siren.enabled:
+            return False
+        self.siren.on()
+        self.events_log("siren_remote", by=by)
+        minutes = round(self.siren.max_sec / 60, 1)
+        self.notifier.text(f"Garage siren turned ON by {by}. It stops by itself after "
+                           f"{minutes:g} min. Reply OFF to stop it now.")
+        return True
+
+    def silence(self, by: str) -> str | None:
+        """Stop whatever is sounding: acknowledges an active alarm (siren and calls),
+        otherwise just turns off a siren started by hand. Returns what it did."""
+        if self.active:
+            return "alarm" if self.acknowledge(by) else None
+        if self.siren.is_on:
+            self.siren.off()
+            self.events_log("siren_off", by=by)
+            self.notifier.text(f"Garage siren turned off by {by}.")
+            return "siren"
+        return None
 
     def status(self) -> dict:
         s = self.current

@@ -65,3 +65,34 @@ def test_simulated_app_end_to_end(tmp_path):
         assert "daily check" in gc.daily_text(gc.status())
     finally:
         gc.stop()
+
+
+def test_siren_by_text_reply_and_web(tmp_path):
+    cfg = Config.from_env({"SIMULATE": "true", "DATA_DIR": str(tmp_path),
+                           "PUBLIC_BASE_URL": "https://garagecam.example", "MEDIA_SIGNING_SECRET": "s",
+                           "ALERT_PHONE_NUMBERS": "+16125551111", "HEALTHCHECK_URL": ""})
+    gc = GarageCam(cfg)  # not started: only the web app and siren are exercised
+    try:
+        client = create_app(gc).test_client()
+        sms = lambda frm, body: client.post("/twilio/sms", data={"From": frm, "Body": body})
+
+        r = sms("+19995550000", "SIREN")  # unknown sender: ignored, no reply
+        assert r.status_code == 200 and b"<Message>" not in r.data and not gc.siren.is_on
+        assert b"SIREN" in sms("+16125551111", "hello").data  # help reply
+        assert b"<Message>" not in sms("+16125551111", "STOP").data  # Twilio's own keyword
+        assert b"Nothing is sounding" in sms("+16125551111", "off").data
+
+        sms("+16125551111", "Siren!")
+        assert gc.siren.is_on and not gc.alarm.active
+        sms("+16125551111", "OFF")
+        assert not gc.siren.is_on
+
+        assert b"Sound siren" in client.get("/").data
+        client.post("/siren-on", headers={"Origin": "https://evil.example"})
+        assert not gc.siren.is_on  # cross-site POST refused
+        assert client.post("/siren-on", headers={"Origin": "http://localhost"}).status_code == 302
+        assert gc.siren.is_on and b"Stop siren" in client.get("/").data
+        client.post("/siren-off", headers={"Origin": "https://garagecam.example"})
+        assert not gc.siren.is_on
+    finally:
+        gc.stop()
