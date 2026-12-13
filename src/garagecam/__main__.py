@@ -35,6 +35,9 @@ def main() -> int:
     load_dotenv(args.env)
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # Twilio's HTTP client logs every request and its headers (with the Account SID)
+    # at INFO. Keep only its warnings and errors.
+    logging.getLogger("twilio.http_client").setLevel(logging.WARNING)
     try:
         cfg = Config.from_env()
     except ConfigError as err:
