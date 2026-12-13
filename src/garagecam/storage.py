@@ -95,6 +95,23 @@ class Storage:
             return self._wrote(err)
         self._wrote(None)
 
+    def temps_since(self, since_ts: float) -> list[tuple[float, float]]:
+        """(timestamp, °F) rows logged since since_ts, oldest first."""
+        out = []
+        for path in sorted((self.root / "temps").glob("*.csv"))[-2:]:
+            try:
+                with open(path, newline="", encoding="utf-8") as f:
+                    for row in csv.DictReader(f):
+                        try:
+                            ts = datetime.fromisoformat(row["time"]).timestamp()
+                            if ts >= since_ts:
+                                out.append((ts, float(row["temp_f"])))
+                        except (KeyError, TypeError, ValueError):
+                            continue
+            except OSError:
+                continue
+        return out
+
     # ----------------------------------------------------------------- state
 
     def load_state(self) -> dict:

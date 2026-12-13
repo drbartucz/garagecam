@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 from werkzeug.serving import make_server
 
 from .app import GarageCam
-from .checks import check_parts, send_test_text
+from .checks import check_parts, read_sensors, send_daily_check, send_plain_text, send_test_text
 from .config import Config, ConfigError
 from .web import create_app
 
@@ -23,7 +23,13 @@ def main() -> int:
     parser.add_argument("--env", default=os.environ.get("GARAGECAM_ENV_FILE", ".env"), help="settings file")
     parser.add_argument("--check-config", action="store_true",
                         help="validate settings, try each part (sensor, camera, PIR, siren relay, storage, Twilio) and exit")
-    parser.add_argument("--test-text", action="store_true", help="send one test text and exit")
+    parser.add_argument("--test-text", action="store_true", help="send one test text with a picture and exit")
+    parser.add_argument("--read-sensors", action="store_true",
+                        help="print a reading from the temperature sensor and PIR, save a camera picture, and exit")
+    parser.add_argument("--watch", action="store_true",
+                        help="with --read-sensors: print a new line every 2 seconds until Ctrl+C")
+    parser.add_argument("--text", metavar="MESSAGE", help="text exactly MESSAGE (no picture) to ALERT_PHONE_NUMBERS and exit")
+    parser.add_argument("--daily-check", action="store_true", help="send the daily check text now and exit")
     args = parser.parse_args()
 
     load_dotenv(args.env)
@@ -39,6 +45,15 @@ def main() -> int:
         return check_parts(cfg)
     if args.test_text:
         return send_test_text(cfg)
+    if args.read_sensors:
+        return read_sensors(cfg, watch=args.watch)
+    if args.text is not None:
+        if not args.text.strip():
+            logging.error("--text needs a message, e.g. --text \"Hello from the garage\"")
+            return 2
+        return send_plain_text(cfg, args.text)
+    if args.daily_check:
+        return send_daily_check(cfg)
 
     gc = GarageCam(cfg)
 

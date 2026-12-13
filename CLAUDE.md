@@ -10,6 +10,9 @@ pytest                                    # all tests; no hardware needed
 python -m garagecam                       # run (reads ./.env); SIMULATE=true fakes hardware
 python -m garagecam --check-config        # validate .env and try each part (OK/FAIL per part)
 python -m garagecam --test-text           # send one real text with a picture
+python -m garagecam --read-sensors [--watch]  # print temp/humidity and PIR readings, save a picture
+python -m garagecam --text "message"      # text exactly this, no picture
+python -m garagecam --daily-check         # send the daily check now (via the running service if up)
 ```
 
 On the Pi: `bash scripts/install.sh` once, then `sudo systemctl restart garagecam` and `journalctl -u garagecam -f`.
@@ -24,7 +27,7 @@ On the Pi: `bash scripts/install.sh` once, then `sudo systemctl restart garageca
 - `gpio.py` – siren relay (auto-off timer) and PIR via gpiozero.
 - `storage.py` – file layout under DATA_DIR, event/temperature logs, state.json, retention cleanup.
 - `health.py` – `Health`: per-part working/not-working status and the fail/fix texts; `explain()` turns hardware errors into plain reasons.
-- `checks.py` – `--check-config` (tries each part once) and `--test-text`, without building the whole app.
+- `checks.py` – command line options (`--check-config`, `--read-sensors`, `--test-text`, `--text`, `--daily-check`), without building the whole app.
 - `app.py` – `GarageCam` wires it all and runs the temperature, motion and schedule threads. Each hardware part is opened in `_open_*`, retried from the schedule loop, and reported through `self.health`.
 - `web.py` – Flask routes. `/m/` and `/twilio/` are public (Cloudflare Access bypass) and must stay protected by signature checks; everything else sits behind Cloudflare Access.
 
@@ -43,7 +46,7 @@ On the Pi: `bash scripts/install.sh` once, then `sudo systemctl restart garageca
 
 Code work only; hands-on setup steps live in John's Todoist, not here. Update this section when something gets verified on the Pi.
 
-**Verified (off the Pi only, 2026-12-05):** `pytest` passes (24 tests: alert logic, config, signed links, TwiML, alarm escalation and ack, retention, daily-check timing, a simulated end-to-end run, remote siren by text reply and web button). `SIMULATE=true` runs the web page, MJPEG stream and dry-run texts on a PC. 2026-12-13: 34 tests, adding part health (missing sensor at start, sensor dying and coming back, busy siren pin, unusable DATA_DIR, motion source fallback, `--check-config` per part, `--test-text` without a camera).
+**Verified (off the Pi only, 2026-12-05):** `pytest` passes (24 tests: alert logic, config, signed links, TwiML, alarm escalation and ack, retention, daily-check timing, a simulated end-to-end run, remote siren by text reply and web button). `SIMULATE=true` runs the web page, MJPEG stream and dry-run texts on a PC. 2026-12-13: 39 tests, adding part health (missing sensor at start, sensor dying and coming back, busy siren pin, unusable DATA_DIR, motion source fallback, `--check-config` per part, `--test-text` without a camera, `--read-sensors`, `--text`, `--daily-check` with and without the service running).
 
 **Not yet run on real hardware:**
 - Part health with real failures: SHT31 unplugged at start and mid-run (Blinka error text, reopen after reconnect), service running while `--check-config` / `--test-text` run, camera reopen after a failure.

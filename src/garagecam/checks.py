@@ -119,3 +119,136 @@ def send_test_text(cfg: Config, out=print) -> int:
     sent = notifier.text("Garage cam test text." + note, picture)
     out(f"Sent to {sent} of {len(cfg.alert_numbers)} number(s).")
     return 0 if sent else 1
+
+
+# --------------------------------------------------------------------------- readings
+
+
+def _try(label: str, part: str, fn, out):
+    try:
+        return fn()
+    except Exception as err:
+        out(f"  FAIL  {label}: {explain(err, part)}")
+        return None
+
+
+def read_sensors(cfg: Config, watch: bool = False, interval: float = 2.0,
+                 count: int | None = None, out=print) -> int:
+    """Print a reading from each sensor; with watch, a new line every interval
+    seconds until Ctrl+C. Returns 1 if any sensor couldn't be read."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo(cfg.timezone)
+    failed = False
+
+    sensor = _try("Temperature sensor", "temp",
+                  lambda: make_sensor(cfg.temp_sensor, cfg.temp_i2c_address, cfg.data_dir), out)
+    pir = None
+    if cfg.motion_source != "camera":
+        pir = PIR(cfg.pir_gpio, cfg.simulate)
+        if _try("Motion sensor (PIR)", "pir", lambda: pir.open() or True, out) is None:
+            pir = None
+    failed = sensor is None or (cfg.motion_source != "camera" and pir is None)
+
+    def camera_picture():
+        storage = Storage(cfg.data_dir, cfg.retention_days, cfg.min_free_gb)
+        cam = make_camera(cfg)
+        try:
+            cam.start()
+            time.sleep(1)
+            return cam.snapshot(storage.snapshot_path("check"))
+        finally:
+            cam.close()
+
+    pic = _try("Camera", "camera", camera_picture, out)
+    if pic is None:
+        failed = True
+    else:
+        out(f"  OK    Camera: picture saved to {pic}")
+
+    n = 0
+    try:
+        while True:
+            fields = [f"{datetime.now(tz):%I:%M:%S %p}".lstrip("0")]
+            if sensor is not None:
+                try:
+                    r = sensor.read()
+                    hum = f"  humidity {r.humidity:.0f}%" if r.humidity is not None else ""
+                    fields.append(f"temp {r.temp_f:.1f}°F{hum}")
+                except Exception as err:
+                    failed = True
+                    fields.append(f"temp FAIL ({explain(err, 'temp')})")
+            if pir is not None:
+                fields.append("PIR: MOTION" if pir.active(within_sec=interval) else "PIR: no motion")
+            out("  " + "  |  ".join(fields))
+            n += 1
+            if not watch or (count is not None and n >= count):
+                break
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if pir is not None:
+            pir.close()
+    return 1 if failed else 0
+
+
+# --------------------------------------------------------------------------- texts
+
+
+def send_plain_text(cfg: Config, message: str, out=print) -> int:
+    """Send exactly this message to the alert numbers, no picture."""
+    sent = Notifier(cfg, cfg.data_dir).text(message)
+    out(f"Sent to {sent} of {len(cfg.alert_numbers)} number(s).")
+    return 0 if sent else 1
+
+
+def send_daily_check(cfg: Config, out=print) -> int:
+    """Send the noon daily check now. Asks the running service to send it (its own
+    24 h numbers and picture); if the service isn't running, builds it here."""
+    import urllib.error
+    import urllib.request
+
+    host = "127.0.0.1" if cfg.web_host in ("0.0.0.0", "") else cfg.web_host
+    url = f"http://{host}:{cfg.web_port}/daily-check"
+    try:
+        req = urllib.request.Request(url, data=b"", method="POST")
+        with urllib.request.urlopen(req, timeout=60):
+            pass
+        out("The running service sent the daily check.")
+        return 0
+    except urllib.error.HTTPError as err:
+        if err.code in (302, 303):
+            out("The running service sent the daily check.")
+            return 0
+        out(f"The service answered {err.code}; building the daily check here instead.")
+    except OSError:
+        out("The service isn't running; building the daily check here.")
+
+    from .app import GarageCam
+
+    gc = GarageCam(cfg)
+    try:
+        if gc.health.is_ok("camera"):
+            try:
+                gc.camera.start()
+                time.sleep(1)
+            except Exception as err:
+                gc.health.fail("camera", explain(err, "camera"))
+        if gc.sensor is not None:
+            try:
+                reading = gc.sensor.read()
+                gc.temps.add(reading)
+                gc.health.ok("temp")
+                gc.minute_temps.append((reading.ts, reading.temp_f))
+            except Exception as err:
+                gc.health.fail("temp", explain(err))
+        text = gc.daily_text(gc.status())
+        picture = gc.snapshot("daily")
+        sent = gc.notifier.text(text, picture)
+        out(text)
+        out(f"Sent to {sent} of {len(cfg.alert_numbers)} number(s).")
+        return 0 if sent else 1
+    finally:
+        gc.stop()

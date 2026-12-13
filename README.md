@@ -79,6 +79,18 @@ Temperature sensor (I2C)          PIR sensor                Siren relay module
 
 Texts with pictures (MMS) are only sent to US and Canadian numbers by Twilio.
 
+### Command line tools
+
+Run these from the garagecam folder on the Pi:
+
+| Command | What it does |
+|---|---|
+| `.venv/bin/python -m garagecam --check-config` | Checks `.env` and tries each part, printing OK or FAIL with the reason. Stop the service first. |
+| `.venv/bin/python -m garagecam --read-sensors` | Prints the temperature, humidity and PIR state, and saves a camera picture. Add `--watch` for a new line every 2 seconds until Ctrl+C. Stop the service first. |
+| `.venv/bin/python -m garagecam --text "Hello"` | Texts exactly that message, with no picture, to `ALERT_PHONE_NUMBERS`. |
+| `.venv/bin/python -m garagecam --test-text` | Sends a test text with a picture. |
+| `.venv/bin/python -m garagecam --daily-check` | Sends the daily check now. If the service is running it sends its own, with the 24 h range and a picture. Otherwise the check is built from one fresh reading and the saved logs. |
+
 ### 3. Cloudflare Tunnel and login
 
 1. In the Cloudflare dashboard go to **Zero Trust → Networks → Tunnels → Create a tunnel** (type *Cloudflared*), name it `garagecam`, choose Debian / arm64, and run the install command it shows on the Pi. That installs `cloudflared` as a service.

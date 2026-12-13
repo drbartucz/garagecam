@@ -207,3 +207,65 @@ def test_test_text_without_camera(tmp_path, monkeypatch):
     lines = []
     assert send_test_text(sim_cfg(tmp_path), out=lines.append) == 0
     assert "No picture" in lines[0] and "service already running" in lines[0]
+
+
+def test_read_sensors_prints_each_reading(tmp_path):
+    lines = []
+    assert checks_mod.read_sensors(sim_cfg(tmp_path), watch=True, interval=0.01, count=2,
+                                   out=lines.append) == 0
+    readings = [line for line in lines if "temp " in line]
+    assert len(readings) == 2 and "°F" in readings[0] and "PIR: no motion" in readings[0]
+    assert any("picture saved" in line for line in lines)
+
+
+def test_read_sensors_reports_a_missing_sensor(tmp_path, monkeypatch):
+    def broken(*a, **k):
+        raise I2C_GONE
+
+    monkeypatch.setattr(checks_mod, "make_sensor", broken)
+    lines = []
+    assert checks_mod.read_sensors(sim_cfg(tmp_path), out=lines.append) == 1
+    assert any("FAIL  Temperature sensor: no answer on I2C" in line for line in lines)
+
+
+def test_plain_text_is_only_the_message(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(checks_mod.Notifier, "text",
+                        lambda self, body, picture=None, numbers=None: sent.append((body, picture)) or 1)
+    assert checks_mod.send_plain_text(sim_cfg(tmp_path), "Hello garage", out=lambda *_: None) == 0
+    assert sent == [("Hello garage", None)]
+
+
+def test_daily_check_without_service(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(checks_mod.Notifier, "text",
+                        lambda self, body, picture=None, numbers=None: sent.append((body, picture)) or 1)
+    # A logged temperature from earlier today counts toward the 24 h range.
+    from garagecam.storage import Storage
+    Storage(tmp_path).log_temp(40.0, 50.0)
+    lines = []
+    cfg = sim_cfg(tmp_path, WEB_PORT="1")  # nothing listens there
+    assert checks_mod.send_daily_check(cfg, out=lines.append) == 0
+    assert "isn't running" in lines[0]
+    body, picture = sent[0]
+    assert body.startswith("Garage daily check. All parts working. Temp")
+    assert "(24h 40-" in body and picture is not None
+
+
+def test_daily_check_asks_the_running_service(tmp_path):
+    import threading
+    from werkzeug.serving import make_server
+
+    gc = GarageCam(sim_cfg(tmp_path))
+    sent = capture_texts(gc)
+    server = make_server("127.0.0.1", 0, create_app(gc))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        lines = []
+        cfg = sim_cfg(tmp_path, WEB_PORT=str(server.server_port))
+        assert checks_mod.send_daily_check(cfg, out=lines.append) == 0
+        assert lines == ["The running service sent the daily check."]
+        assert len(sent) == 1 and sent[0].startswith("Garage daily check.")
+    finally:
+        server.shutdown()
+        gc.stop()

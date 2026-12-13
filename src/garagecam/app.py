@@ -90,6 +90,8 @@ class GarageCam:
         self.motion = MotionDetector(cfg.motion_pixel_threshold, cfg.motion_area_pct)
 
         self.minute_temps: deque[tuple[float, float]] = deque(maxlen=24 * 60)
+        # The 24 h range survives a restart: start from what was logged.
+        self.minute_temps.extend(self.storage.temps_since(time.time() - 86400))
         self.motion_active = False
         self.last_motion_text = 0.0
         self.started = time.time()
@@ -392,7 +394,7 @@ class GarageCam:
 
     def status(self) -> dict:
         last = self.temps.last
-        temps = [t for _, t in self.minute_temps]
+        temps = [t for ts, t in self.minute_temps if ts >= time.time() - 86400]
         free, total = sysinfo.disk(self.cfg.data_dir)
         since = time.time() - 86400
         events = self.storage.events_since(since)
