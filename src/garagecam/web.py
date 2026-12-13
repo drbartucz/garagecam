@@ -208,6 +208,10 @@ def create_app(gc) -> Flask:
             abort(403)
         if request.form.get("Digits") == "1":
             if gc.alarm.acknowledge(request.form.get("To", "phone"), request.args.get("alarm")):
+                if gc.alarm.last.siren_off_ok is False:  # same OFF result as the texts and web page
+                    return twiml("Alarm acknowledged and calls have stopped. But the siren relay did not "
+                                 "take the off command, so the siren may still be sounding. "
+                                 "It keeps retrying. Check the garage. Goodbye.")
                 return twiml("Alarm acknowledged. The siren is off and calls have stopped. Goodbye.")
             return twiml("This alarm was already acknowledged. Goodbye.")
         return twiml("Not acknowledged. You will be called again.")

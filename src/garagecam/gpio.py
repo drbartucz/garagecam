@@ -82,6 +82,12 @@ class Siren:
         with self._lock:
             if test and self.is_on:
                 return False
+            if self.off_failed:
+                # The relay refused OFF and OFF is being retried. Don't touch the
+                # relay or the timers: the run still ends at its first deadline,
+                # however many ON commands come in, once the relay takes OFF.
+                log.error("Siren ON refused: the relay hasn't taken an earlier OFF yet (still retrying)")
+                return False
             if self._dev is None and self.needs_hardware:
                 log.error("Siren relay is not working, so the siren can't sound")
                 return False
@@ -94,10 +100,7 @@ class Siren:
                 return False
             self._report(True, None, "on")
             now = time.monotonic()
-            if self.on_since is None or self.off_failed:
-                # A new run. (After a refused OFF the relay just took a command again,
-                # so start fresh: the OFF retry timer is replaced by this run's shutoff.)
-                self.off_failed = False
+            if self.on_since is None:  # a new run
                 self.on_since = time.time()
                 self._started_mono = now
                 self._deadline = 0.0

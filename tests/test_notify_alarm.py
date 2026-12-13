@@ -297,3 +297,38 @@ def test_alarm_text_doesnt_wait_forever_for_a_picture(monkeypatch):
     am.trigger("high", "Hot", lambda: stuck.wait(10))  # camera hangs
     assert wait_for(lambda: n.texts, 2.0)  # sent without the picture
     stuck.set()
+
+
+def test_on_during_failed_off_keeps_retrying_and_first_deadline(monkeypatch):
+    import garagecam.gpio as gpio_mod
+    monkeypatch.setattr(gpio_mod, "OFF_RETRY_SEC", 0.05)
+    siren = relay_siren(max_sec=0.3)
+    relay = siren._dev
+    assert siren.on()
+    relay.refuse_off = True
+    assert wait_for(lambda: siren.state == "uncertain")  # OFF at the deadline was refused
+    t_fail = time.monotonic()
+    assert not siren.on()  # another SIREN reply / alarm: refused, timers untouched
+    assert not siren.on(60)
+    assert siren.state == "uncertain" and siren._timer is not None
+    time.sleep(0.12)
+    relay.refuse_off = False  # relay recovers: the next OFF retry takes it
+    assert wait_for(lambda: siren.state == "off" and not relay.powered, 1.0)
+    assert time.monotonic() - t_fail < 0.5  # not pushed out to a new run
+    assert siren.on() and siren.is_on  # a fresh run works once OFF went through
+    siren.off()
+
+
+def test_alarm_text_when_relay_is_stuck_after_failed_off(monkeypatch):
+    import garagecam.gpio as gpio_mod
+    monkeypatch.setattr(gpio_mod, "OFF_RETRY_SEC", 10)
+    cfg = SimpleNamespace(calls_enabled=False, call_numbers=[], call_repeat_min=1, call_max_rounds=1)
+    siren, n = relay_siren(), FakeNotifier()
+    am = AlarmManager(cfg, n, siren)
+    am.trigger("high", "Hot")
+    siren._dev.refuse_off = True
+    am.acknowledge("web")
+    am.trigger("high", "Hot again")
+    assert wait_for(lambda: any("may or may not be sounding" in t for t in n.texts))
+    siren._dev.refuse_off = False
+    siren.close()

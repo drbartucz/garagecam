@@ -49,6 +49,7 @@ class AlarmState:
     acknowledged_by: str | None = None
     acknowledged_at: float | None = None
     call_rounds: int = 0
+    siren_off_ok: bool | None = None  # did the relay take OFF when this alarm was acknowledged
     history: list[str] = field(default_factory=list)
 
 
@@ -93,7 +94,10 @@ class AlarmManager:
             how.append("press 1 on the call")
         how.append("reply OK")
         body = f"{message} To silence: {' or '.join(how)}."
-        if siren_ok is False:
+        if siren_ok is False and getattr(self.siren, "state", "") == "uncertain":
+            body += (" The siren relay is faulty (it didn't take an earlier OFF), so the siren "
+                     "may or may not be sounding.")
+        elif siren_ok is False:
             body += " The siren relay is not working, so the siren is NOT sounding."
         self._background(self._send_text, body, picture)
         if self.cfg.calls_enabled and self.cfg.call_numbers:
@@ -148,7 +152,8 @@ class AlarmManager:
         state.acknowledged_by = by
         state.acknowledged_at = time.time()
         self.last, self.current = state, None
-        return self.siren.off()
+        state.siren_off_ok = bool(self.siren.off())
+        return state.siren_off_ok
 
     @staticmethod
     def _siren_off_words(off_ok: bool) -> str:
@@ -165,7 +170,11 @@ class AlarmManager:
             self.notifier.text(f"{by} asked for the garage siren, but the siren relay is not working.")
             return False
         if not self.siren.on():
-            self.notifier.text(f"{by} asked for the garage siren, but the siren relay did not respond.")
+            if getattr(self.siren, "state", "") == "uncertain":
+                self.notifier.text(f"{by} asked for the garage siren, but the siren relay is faulty "
+                                   "(it didn't take an earlier OFF), so it may or may not be sounding.")
+            else:
+                self.notifier.text(f"{by} asked for the garage siren, but the siren relay did not respond.")
             return False
         self.events_log("siren_remote", by=by)
         minutes = round(self.siren.max_sec / 60, 1)

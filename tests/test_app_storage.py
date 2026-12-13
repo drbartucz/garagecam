@@ -113,3 +113,27 @@ def test_data_dir_on_unmounted_drive_is_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(storage_mod.os.path, "ismount", lambda p: str(p) == str(mnt / "ssd") or real(p))
     storage_mod.check_mounted(mnt / "ssd" / "garagecam", roots=(str(mnt),))  # mounted: fine
     storage_mod.check_mounted(tmp_path / "garagecam-data", roots=(str(mnt),))  # not under /mnt: fine
+
+
+def test_voice_ack_tells_the_truth_when_off_fails(tmp_path):
+    from test_notify_alarm import PausableRelay
+    cfg = Config.from_env({"SIMULATE": "true", "DATA_DIR": str(tmp_path), "ALERT_PHONE_NUMBERS": "+16125551111",
+                           "CALLS_ENABLED": "false", "HEALTHCHECK_URL": ""})
+    gc = GarageCam(cfg)
+    gc.notifier.text = lambda *a, **k: 1
+    try:
+        relay = gc.siren._dev = PausableRelay()
+        client = create_app(gc).test_client()
+        st = gc.alarm.trigger("high", "Hot")
+        relay.refuse_off = True
+        r = client.post("/twilio/ack?alarm=" + st.id, data={"Digits": "1", "To": "+16125551111"})
+        assert b"may still be sounding" in r.data and b"The siren is off" not in r.data
+        assert gc.siren.state == "uncertain" and relay.powered
+        relay.refuse_off = False
+        assert gc.siren.off()  # the relay takes OFF again
+        st = gc.alarm.trigger("high", "Hot again")
+        assert gc.siren.is_on and relay.powered
+        r = client.post("/twilio/ack?alarm=" + st.id, data={"Digits": "1", "To": "+16125551111"})
+        assert b"The siren is off" in r.data and not relay.powered
+    finally:
+        gc.stop()
