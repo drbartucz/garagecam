@@ -1,4 +1,5 @@
-"""Command line checks: --check-config tries each part once, --test-text sends a text.
+"""Command line checks: --check-config tries each part once, --test-text sends a
+text (and the backup email, when email is set up).
 
 Neither one needs the whole app, so a missing sensor or a pin held by the running
 service shows up as one FAIL line instead of a traceback.
@@ -15,6 +16,7 @@ from .camera import make_camera
 from .config import Config
 from .gpio import PIR, Siren
 from .health import explain
+from .mailer import Mailer
 from .notify import Notifier
 from .storage import Storage
 from .temperature import make_sensor
@@ -72,6 +74,13 @@ def _twilio(cfg: Config) -> str:
     return f"account {acct.status}"
 
 
+def _email(cfg: Config) -> str:
+    if cfg.dry_run:
+        return "DRY_RUN is on: emails are only logged, mail server not checked"
+    Mailer(cfg).login_check()
+    return f"signed in to {cfg.smtp_host} as {cfg.smtp_user or '(no login)'}; sends to {', '.join(cfg.alert_emails)}"
+
+
 def check_parts(cfg: Config, out=print) -> int:
     """Try each part once and print OK or FAIL for it. Returns 0 if all are OK."""
     checks = [("Storage", "storage", _storage), ("Temperature sensor", "temp", _temp),
@@ -81,6 +90,10 @@ def check_parts(cfg: Config, out=print) -> int:
     if cfg.siren_enabled:
         checks.append(("Siren relay", "siren", _siren))
     checks.append(("Twilio", "twilio", _twilio))
+    if Mailer(cfg).enabled:
+        checks.append(("Email", "email", _email))
+    else:
+        out("  --    Email: off (set SMTP_HOST and ALERT_EMAILS in .env to turn it on)")
 
     failed = 0
     busy = False
@@ -117,8 +130,9 @@ def send_test_text(cfg: Config, out=print) -> int:
         note = f" (No picture: {reason}.)"
         out(f"No picture: {reason}")
     queued: list[str] = []
+    emailed = _watch_email(notifier)
     notifier.text("Garage cam test text." + note, picture, accepted=queued)
-    return _queued_report(queued, cfg.alert_numbers, out)
+    return _queued_report(queued, cfg.alert_numbers, out) | _email_report(notifier, emailed, out)
 
 
 # --------------------------------------------------------------------------- readings
@@ -200,8 +214,28 @@ def read_sensors(cfg: Config, watch: bool = False, interval: float = 2.0,
 def send_plain_text(cfg: Config, message: str, out=print) -> int:
     """Send exactly this message to the alert numbers, no picture."""
     queued: list[str] = []
-    Notifier(cfg, cfg.data_dir).text(message, accepted=queued)
-    return _queued_report(queued, cfg.alert_numbers, out)
+    notifier = Notifier(cfg, cfg.data_dir)
+    emailed = _watch_email(notifier)
+    notifier.text(message, accepted=queued)
+    return _queued_report(queued, cfg.alert_numbers, out) | _email_report(notifier, emailed, out)
+
+
+def _watch_email(notifier) -> list:
+    """Collects (ok, error) from the notifier's email, for _email_report."""
+    results: list = []
+    notifier.mailer.on_result = lambda ok, err: results.append((ok, err))
+    return results
+
+
+def _email_report(notifier, results: list, out) -> int:
+    if not notifier.mailer.enabled:
+        return 0
+    if results and results[-1][0]:
+        out(f"Email sent to {', '.join(notifier.cfg.alert_emails)}.")
+        return 0
+    err = results[-1][1] if results else "not attempted"
+    out(f"Email NOT sent: {err}")
+    return 1
 
 
 def _queued_report(queued: list[str], numbers: list[str], out) -> int:

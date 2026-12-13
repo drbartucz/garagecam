@@ -20,7 +20,7 @@ def flaky_texts(gc, refuse):
     """Twilio stand-in that refuses the numbers in refuse (a set you can change)."""
     calls = []
 
-    def text(body, picture=None, numbers=None, accepted=None):
+    def text(body, picture=None, numbers=None, accepted=None, email=True):
         numbers = list(numbers if numbers is not None else gc.cfg.alert_numbers)
         calls.append(numbers)
         ok = [n for n in numbers if n not in refuse]

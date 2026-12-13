@@ -72,6 +72,8 @@ class GarageCam:
             h.add("siren", "Siren relay")
         h.add("storage", "Storage")
         h.add("texts", "Twilio texts")
+        if cfg.smtp_host and cfg.alert_emails:
+            h.add("email", "Email")
 
         self.storage, storage_problem = open_storage(cfg)
         if storage_problem:
@@ -79,6 +81,7 @@ class GarageCam:
         self.storage.on_write = self._storage_wrote
         self.notifier = Notifier(cfg, cfg.data_dir)
         self.notifier.on_result = self._texts_result
+        self.notifier.mailer.on_result = self._email_result
         self.siren = Siren(cfg.siren_enabled, cfg.siren_gpio, cfg.siren_active_high, cfg.siren_max_sec, cfg.simulate)
         self.siren.on_result = self._siren_result
         self._open_siren()
@@ -99,6 +102,8 @@ class GarageCam:
         self.minute_temps.extend(self.storage.temps_since(time.time() - 86400))
         self.motion_active = False
         self.last_motion_text = 0.0
+        self._clip: Path | None = None  # the clip being recorded
+        self._alert_clip: tuple[Path, float] | None = None  # clip that got a motion text, and when
         self.started = time.time()
         self._stop = threading.Event()
         self._daily: dict | None = None  # today's daily check progress (also in state.json)
@@ -182,6 +187,12 @@ class GarageCam:
             self.health.fail("texts", f"Twilio refused or unreachable ({err})")
         elif sent:
             self.health.ok("texts")
+
+    def _email_result(self, ok: bool, err) -> None:
+        if ok:
+            self.health.ok("email")
+        else:
+            self.health.fail("email", f"mail server refused or unreachable ({explain(err)})")
 
     def _retry_failed(self, now: float) -> None:
         """Try again to open parts that aren't working."""
@@ -369,12 +380,37 @@ class GarageCam:
     def _end_clip(self) -> None:
         self.camera.stop_clip()
         self.motion_active = False
+        clip, self._clip = self._clip, None
+        if self._alert_clip and clip == self._alert_clip[0]:
+            started = self._alert_clip[1]
+            self._alert_clip = None
+            threading.Thread(target=self._email_clip, args=(clip, started),
+                             name="clip-email", daemon=True).start()
+
+    def _email_clip(self, clip: Path, started: float) -> None:
+        """Follow-up email with the link to the clip that got a motion alert, once
+        it has finished recording (John's choice: the text is not repeated)."""
+        try:
+            if not clip.exists() or clip.stat().st_size == 0:
+                log.info("No clip file to email (%s)", clip)
+                return
+            when = self._fmt_time(started)
+            secs = max(1, round(time.time() - started))
+            link = self.notifier.link_for(clip)
+            body = f"Garage motion clip from {when} is ready ({secs} s)."
+            if not link:
+                body += f" It is saved on the Pi as {clip.relative_to(self.cfg.data_dir).as_posix()}."
+            self.notifier.email(body, links=[("Clip", link)] if link else None)
+        except Exception:
+            log.exception("Couldn't email the motion clip link")
 
     def _on_motion_start(self, clip) -> None:
+        self._clip = clip
         self.storage.log_event("motion", clip=str(clip.relative_to(self.cfg.data_dir)))
         if time.time() - self.last_motion_text < self.cfg.motion_text_cooldown_min * 60:
             return
         self.last_motion_text = time.time()
+        self._alert_clip = (clip, self.last_motion_text)
         when = f"{datetime.now(self.tz):%I:%M %p}".lstrip("0")
         picture = self.snapshot("motion")
         body = f"Motion in the garage at {when}. Clip saved. Live: {self.cfg.public_base_url or 'n/a'}"
@@ -449,7 +485,7 @@ class GarageCam:
             return
         d["tries"] += 1
         d["next_try"] = time.time() + DAILY_RETRY_MIN * 60
-        queued = self.send_daily_check(missing)
+        queued = self.send_daily_check(missing, email=d["tries"] == 1)
         d["queued"].extend(queued)
         still = [n for n in missing if n not in queued]
         if still and d["tries"] > DAILY_RETRIES:
@@ -532,14 +568,15 @@ class GarageCam:
             parts.append("ALARM ACTIVE.")
         return " ".join(parts)
 
-    def send_daily_check(self, numbers: list[str] | None = None) -> list[str]:
-        """Send the daily check to numbers (default: every alert number). Returns
+    def send_daily_check(self, numbers: list[str] | None = None, email: bool = True) -> list[str]:
+        """Send the daily check to numbers (default: every alert number), and email
+        it unless email is False (a retry for numbers Twilio refused). Returns
         the numbers Twilio accepted (queued; delivery isn't confirmed yet)."""
         numbers = list(self.cfg.alert_numbers if numbers is None else numbers)
         s = self.status()
         picture = self.snapshot("daily")
         queued: list[str] = []
-        self.notifier.text(self.daily_text(s), picture, numbers=numbers, accepted=queued)
+        self.notifier.text(self.daily_text(s), picture, numbers=numbers, accepted=queued, email=email)
         self.storage.log_event("daily_check", queued=queued, tried=numbers,
                                **{k: s[k] for k in ("temp_f", "motion_events_24h")})
         return queued

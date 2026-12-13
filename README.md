@@ -5,6 +5,7 @@ Monitor the temperature and camera in a detached garage with a Raspberry Pi 4B.
 - **Fire and heat alarm.** Above **150°F**, or a rise of **15°F per minute or faster**, it texts everyone a picture, sounds a siren in the garage, and **phones everyone every 3 minutes until someone presses 1**. You can also silence it by replying `OK` to the text or from the web page.
 - **Motion.** Motion texts a picture (at most one text every 10 minutes) and saves a video clip that starts 5 seconds before the motion.
 - **Remote siren.** If a motion picture shows someone who shouldn't be there, reply `SIREN` to any garage text, or press **Sound siren** on the live view page. Reply `OFF` (or press **Stop siren**) to silence it; it shuts off by itself 5 minutes after it started (`SIREN_MAX_SEC`); more SIREN replies don't make it run longer, and the 3-second **Test siren** button does nothing while the siren is sounding. Everyone on the alert list gets a text saying who turned it on or off.
+- **Email backup.** Every text is also emailed (picture attached) through any SMTP account, Proton Mail by default. A motion alert gets a second email with the video clip link once the clip has finished recording. Email is a status like the other parts: if the mail server stops taking emails you get a text.
 - **Daily check.** At **12:00 noon Central** every day you get a text with a picture, the temperature, the 24-hour low and high, motion count, disk space, WiFi signal and Pi health. If Twilio doesn't accept it for a number, it tries that number again up to 3 times, 10 minutes apart; numbers that already got it aren't texted twice.
 - **Offline alert.** The Pi checks in with [Healthchecks.io](https://healthchecks.io) every 5 minutes. If power or WiFi goes out, Healthchecks.io alerts you, because the Pi can't.
 - **Live view.** A live camera page at `https://garagecam.bartucz.com`, behind a Cloudflare login, through a Cloudflare Tunnel. No router ports are opened.
@@ -64,7 +65,13 @@ Temperature sensor (I2C)          PIR sensor                Siren relay module
    ```
 4. Check the hardware: `rpicam-hello --list-cameras` should list the camera, and `i2cdetect -y 1` should show `44` (SHT31) or `76`/`77` (BME280). Then `.venv/bin/python -m garagecam --check-config` tries each part (storage, temperature sensor, camera, PIR, siren relay, Twilio) and prints OK or FAIL with the reason for each. Stop the service first (`sudo systemctl stop garagecam`), since it holds the camera and the GPIO pins.
 
-### 2. Twilio
+### 2. Email backup (optional)
+
+1. Proton Mail (paid plan, custom domain): in Proton open **Settings > All settings > IMAP/SMTP > SMTP tokens**, press **Generate token**, name it `garagecam`, and pick the sending address (for example `garagecam@bartucz.com`). Copy the token: it is shown once.
+2. In `.env` set `SMTP_HOST=smtp.protonmail.ch`, `SMTP_PORT=587`, `SMTP_USER=` that address, `SMTP_PASSWORD=` the token, and `ALERT_EMAILS=` who gets the emails (comma separated). Other providers work the same way with their own server and port (465 means SSL).
+3. `--check-config` signs in to the mail server without sending; `--test-text` sends the test text and the test email.
+
+### 3. Twilio
 
 1. In `.env`, set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, and `ALERT_PHONE_NUMBERS` (comma separated, like `+16125551234,+16125555678`).
 2. For text replies (`SIREN`, `OFF`, `OK`): in the Twilio console open your number (or its Messaging Service), and under "A message comes in" set **Webhook, HTTP POST** to `https://garagecam.bartucz.com/twilio/sms`. Only replies from `ALERT_PHONE_NUMBERS` with a valid Twilio signature are acted on. Don't use `STOP`: Twilio treats it as unsubscribing from all texts (reply `START` to undo that). If the number already uses a webhook for something else, the remote siren still works from the web page.
@@ -85,21 +92,21 @@ Run these from the garagecam folder on the Pi:
 | `.venv/bin/python -m garagecam --test-text` | Sends a test text with a picture. |
 | `.venv/bin/python -m garagecam --daily-check` | Sends the daily check now. If the service is running it sends its own, with the 24 h range and a picture. Otherwise the check is built from one fresh reading and the saved logs. |
 
-### 3. Cloudflare Tunnel and login
+### 4. Cloudflare Tunnel and login
 
 1. In the Cloudflare dashboard go to **Zero Trust → Networks → Tunnels → Create a tunnel** (type *Cloudflared*), name it `garagecam`, choose Debian / arm64, and run the install command it shows on the Pi. That installs `cloudflared` as a service.
 2. In the tunnel's **Public hostname** tab add `garagecam.bartucz.com` → service **HTTP** `localhost:8080`.
 3. In **Zero Trust → Access → Applications**, add a **Self-hosted** application for `garagecam.bartucz.com` with an **Allow** policy for your email address(es). This is the login in front of the live view.
-4. Add a second **Self-hosted** application for the same domain with **paths** `m/` and `twilio/`, with a **Bypass** policy for *Everyone*. Twilio must reach these without logging in. They are still protected: `/m/` links are signed and expire, and `/twilio/` requests must carry Twilio's signature.
+4. Add a second **Self-hosted** application for the same domain with **paths** `m/` and `twilio/`, with a **Bypass** policy for *Everyone*. Twilio must reach these without logging in. They are still protected: `/m/` links (pictures and clips) are signed and expire, and `/twilio/` requests must carry Twilio's signature.
 5. Open `https://garagecam.bartucz.com`, log in, and you should see the live view.
 
-### 4. Offline alert (Healthchecks.io)
+### 5. Offline alert (Healthchecks.io)
 
 1. Create a free account and a check with **period 5 minutes** and **grace 10 minutes**.
 2. Put its ping URL in `HEALTHCHECK_URL`.
 3. Add the notification methods you want (email, phone app, SMS). The Pi also reports "fail" while any part is not working or an alarm is active.
 
-### 5. Start it
+### 6. Start it
 
 ```bash
 sudo systemctl start garagecam
@@ -124,7 +131,7 @@ To run it with a fake sensor and camera, make a `.env` with `SIMULATE=true` and 
 - **Rapid rise:** the best-fit slope of the last 60 seconds of readings (taken every 2 seconds, with a 3-reading median to ignore a single bad read) is at or above `RISE_RATE_F_PER_MIN`.
 - **Both escalate:** text with picture, siren (shuts off by itself after 5 minutes), and calls to everyone every 3 minutes for up to 20 rounds until acknowledged.
 - **Sensor failure:** 15 failed reads in a row (30 seconds) counts as not working, since a fire can also melt the sensor wire (see below).
-- **Parts that aren't working:** the service never stops because a part is missing or broken. The temperature sensor, camera, PIR, siren relay, storage and Twilio texts each have a status. One that can't start or stops working is logged in plain words, retried every minute (camera every 5 minutes), and you get one text when it fails and one when it works again (at most one per part per `HEALTH_TEXT_GAP_MIN`, 15 minutes). The noon check and the web page list what isn't working. With `MOTION_SOURCE=both` or `either`, if the camera or the PIR is down the other one is used alone. If `DATA_DIR` can't be used, files go to a temporary folder until it's fixed and the service is restarted.
+- **Parts that aren't working:** the service never stops because a part is missing or broken. The temperature sensor, camera, PIR, siren relay, storage, Twilio texts and email (when set up) each have a status. One that can't start or stops working is logged in plain words, retried every minute (camera every 5 minutes), and you get one text when it fails and one when it works again (at most one per part per `HEALTH_TEXT_GAP_MIN`, 15 minutes). The noon check and the web page list what isn't working. With `MOTION_SOURCE=both` or `either`, if the camera or the PIR is down the other one is used alone. If `DATA_DIR` can't be used, files go to a temporary folder until it's fixed and the service is restarted.
 - **Motion:** the camera compares each frame to the one before. More than 1% of the picture changing counts, and whole-picture changes such as lights switching on are ignored. By default the PIR sensor must also see motion within the same 2 seconds. Set `MOTION_SOURCE=camera` to run without a PIR.
 
 ## Files

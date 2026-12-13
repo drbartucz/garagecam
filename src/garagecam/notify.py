@@ -15,6 +15,8 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 from xml.sax.saxutils import escape
 
+from .mailer import Mailer
+
 log = logging.getLogger(__name__)
 
 TWILIO_TIMEOUT_SEC = 30
@@ -68,6 +70,7 @@ class Notifier:
         self.data_dir = Path(data_dir)
         self._client = None
         self.on_result = None  # called with (sent, tried, last error) after each text
+        self.mailer = Mailer(cfg)  # every text is also emailed when email is set up
         if not cfg.dry_run:
             from twilio.http.http_client import TwilioHttpClient
             from twilio.rest import Client
@@ -85,12 +88,36 @@ class Notifier:
                          self.cfg.media_link_hours)
 
     def text(self, body: str, picture: Path | None = None, numbers: list[str] | None = None,
-             accepted: list[str] | None = None) -> int:
-        """Send to every alert number (or just numbers). Returns how many Twilio
-        accepted (queued); that is not yet delivered. If accepted is a list, the
-        numbers Twilio accepted are appended to it."""
+             accepted: list[str] | None = None, email: bool = True) -> int:
+        """Send to every alert number (or just numbers), then email the same message
+        to every alert address, with the picture attached. Returns how many texts
+        Twilio accepted (queued); that is not yet delivered. If accepted is a list,
+        the numbers Twilio accepted are appended to it. email=False skips the email
+        (for a text sent to only some numbers, such as a reply)."""
         numbers = numbers if numbers is not None else self.cfg.alert_numbers
         link = self.link_for(picture)
+        try:
+            ok = self._send_texts(body, link, picture, numbers, accepted)
+        finally:
+            if email:
+                self.email(body, picture, [("Picture", link)] if link else None)
+        return ok
+
+    def email(self, body: str, picture: Path | None = None,
+              links: list[tuple[str, str]] | None = None) -> bool:
+        """Email every alert address (no text). Adds the live view link. Never raises."""
+        if not self.mailer.enabled:
+            return False
+        links = list(links or [])
+        if self.cfg.public_base_url:
+            links.append(("Live view", self.cfg.public_base_url))
+        try:
+            return self.mailer.send(body, picture, links)
+        except Exception:
+            log.exception("Email failed")
+            return False
+
+    def _send_texts(self, body, link, picture, numbers, accepted) -> int:
         ok = 0
         last_err = None
         for number in numbers:

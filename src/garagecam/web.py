@@ -8,7 +8,7 @@ Behind Cloudflare Access (login required):
   POST /ack, /siren-on, /siren-off, /siren-test, /test-text, /daily-check
 
 Open to the internet (Cloudflare Access bypass), each checked another way:
-  /m/<path>        pictures for MMS; HMAC-signed links that expire
+  /m/<path>        pictures and clips for texts and emails; HMAC-signed links that expire
   /twilio/ack      Twilio call keypress; Twilio request signature checked
   /twilio/sms      reply SIREN, OFF or OK; Twilio signature and sender number checked
 """
@@ -196,7 +196,7 @@ def create_app(gc) -> Flask:
 
     @app.get("/m/<path:rel>")
     def media(rel):
-        if not rel.startswith("snapshots/") or not verify_media(
+        if not rel.startswith(("snapshots/", "clips/")) or not verify_media(
             cfg.media_signing_secret, rel, request.args.get("e"), request.args.get("s")
         ):
             abort(404)

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Mapping
 
 E164 = re.compile(r"^\+[1-9]\d{6,14}$")
+EMAIL = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
 
 
 class ConfigError(ValueError):
@@ -58,6 +59,20 @@ def parse_phone_numbers(raw: str | None) -> list[str]:
     return numbers
 
 
+def parse_emails(raw: str | None) -> list[str]:
+    """Parse a comma or semicolon separated list of email addresses."""
+    found = []
+    for part in re.split(r"[,;]", raw or ""):
+        part = part.strip()
+        if not part:
+            continue
+        if not EMAIL.match(part):
+            raise ConfigError(f"Email address {part!r} doesn't look right, e.g. you@example.com")
+        if part.lower() not in (f.lower() for f in found):
+            found.append(part)
+    return found
+
+
 @dataclass
 class Config:
     # Twilio
@@ -72,6 +87,16 @@ class Config:
     public_base_url: str = ""
     media_signing_secret: str = ""
     media_link_hours: int = 72
+
+    # Email backup: every text is also emailed (blank SMTP_HOST or ALERT_EMAILS = off)
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_security: str = "starttls"  # starttls | ssl | none
+    smtp_user: str = ""
+    smtp_password: str = ""
+    email_from: str = ""  # default: smtp_user
+    alert_emails: list[str] = field(default_factory=list)
+    email_max_attach_mb: float = 10.0
 
     # Temperature
     temp_sensor: str = "sht31"  # sht31 | bme280 | sim
@@ -147,6 +172,15 @@ class Config:
             public_base_url=g("PUBLIC_BASE_URL", "").strip().rstrip("/"),
             media_signing_secret=g("MEDIA_SIGNING_SECRET", "").strip(),
             media_link_hours=_int(g("MEDIA_LINK_HOURS"), 72),
+            smtp_host=g("SMTP_HOST", "").strip(),
+            smtp_port=_int(g("SMTP_PORT"), 587),
+            smtp_security=g("SMTP_SECURITY", "").strip().lower()
+            or ("ssl" if _int(g("SMTP_PORT"), 587) == 465 else "starttls"),
+            smtp_user=g("SMTP_USER", "").strip(),
+            smtp_password=g("SMTP_PASSWORD", "").strip(),
+            email_from=g("EMAIL_FROM", "").strip(),
+            alert_emails=parse_emails(g("ALERT_EMAILS")),
+            email_max_attach_mb=_float(g("EMAIL_MAX_ATTACH_MB"), 10.0),
             temp_sensor=g("TEMP_SENSOR", "sim" if simulate else "sht31").strip().lower(),
             temp_i2c_address=_int(g("TEMP_I2C_ADDRESS"), None),
             temp_poll_sec=_float(g("TEMP_POLL_SEC"), 2.0),
@@ -203,6 +237,17 @@ class Config:
                 problems.append("ALERT_PHONE_NUMBERS needs at least one number")
         if self.public_base_url and not self.media_signing_secret:
             problems.append("MEDIA_SIGNING_SECRET is required when PUBLIC_BASE_URL is set")
+        if self.smtp_host and self.alert_emails:
+            if self.smtp_security not in {"starttls", "ssl", "none"}:
+                problems.append("SMTP_SECURITY must be starttls, ssl or none")
+            if not (self.email_from or self.smtp_user):
+                problems.append("EMAIL_FROM (or SMTP_USER) is required when SMTP_HOST is set")
+            elif not EMAIL.match(self.email_from or self.smtp_user):
+                problems.append("EMAIL_FROM must be an email address (SMTP_USER is used when it is blank)")
+            if self.smtp_user and not self.smtp_password:
+                problems.append("SMTP_PASSWORD is required when SMTP_USER is set")
+            if not 1 <= self.smtp_port <= 65535:
+                problems.append("SMTP_PORT must be 1 to 65535")
         if self.motion_source not in {"camera", "pir", "either", "both"}:
             problems.append("MOTION_SOURCE must be camera, pir, either or both")
         if self.temp_sensor not in {"bme280", "sht31", "sim"}:
@@ -228,7 +273,8 @@ class Config:
             if getattr(self, name) < 1:
                 problems.append(f"{name.upper()} must be 1 or more")
         for name in ("high_temp_f", "high_temp_reset_f", "health_text_gap_min", "motion_text_cooldown_min",
-                     "temp_sensor_remind_hours", "min_free_gb", "clip_pre_sec", "motion_area_pct"):
+                     "temp_sensor_remind_hours", "min_free_gb", "clip_pre_sec", "motion_area_pct",
+                     "email_max_attach_mb"):
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
                 problems.append(f"{name.upper()} must be a number 0 or above (got {value})")

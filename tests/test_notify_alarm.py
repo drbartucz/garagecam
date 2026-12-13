@@ -25,7 +25,7 @@ class FakeNotifier:
     def __init__(self):
         self.texts, self.calls = [], []
 
-    def text(self, body, picture=None, numbers=None, accepted=None):
+    def text(self, body, picture=None, numbers=None, accepted=None, email=True):
         self.texts.append(body)
 
     def call(self, number, message, alarm_id):
@@ -126,7 +126,7 @@ class BlockingNotifier(FakeNotifier):
         super().__init__()
         self.release = threading.Event()
 
-    def text(self, body, picture=None, numbers=None, accepted=None):
+    def text(self, body, picture=None, numbers=None, accepted=None, email=True):
         if "acknowledged" not in body:
             self.release.wait(5)
         super().text(body, picture, numbers, accepted)

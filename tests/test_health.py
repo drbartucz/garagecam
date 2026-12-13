@@ -25,7 +25,7 @@ def sim_cfg(tmp_path, **extra):
 
 def fake_text(sent):
     """Notifier.text stand-in: records (body, picture) and accepts every number."""
-    def text(self, body, picture=None, numbers=None, accepted=None):
+    def text(self, body, picture=None, numbers=None, accepted=None, email=True):
         sent.append((body, picture))
         if accepted is not None:
             accepted.extend(numbers if numbers is not None else self.cfg.alert_numbers)
@@ -35,7 +35,7 @@ def fake_text(sent):
 
 def capture_texts(gc):
     sent = []
-    def text(body, picture=None, numbers=None, accepted=None):
+    def text(body, picture=None, numbers=None, accepted=None, email=True):
         sent.append(body)
         if accepted is not None:
             accepted.extend(numbers if numbers is not None else gc.cfg.alert_numbers)
