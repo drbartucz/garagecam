@@ -121,8 +121,9 @@ class Config:
     motion_area_pct: float = 1.0
     motion_text_cooldown_min: float = 10.0
     clip_pre_sec: float = 5.0
-    clip_post_sec: float = 10.0
-    clip_max_sec: float = 120.0
+    clip_post_sec: float = 30.0
+    clip_max_sec: float = 300.0
+    first_clip_sec: float = 10.0  # a motion alert's short first clip is sent after this; 0 = off
     video_width: int = 1280
     video_height: int = 720
     video_fps: int = 15
@@ -203,8 +204,9 @@ class Config:
             motion_area_pct=_float(g("MOTION_AREA_PCT"), 1.0),
             motion_text_cooldown_min=_float(g("MOTION_TEXT_COOLDOWN_MIN"), 10.0),
             clip_pre_sec=_float(g("CLIP_PRE_SEC"), 5.0),
-            clip_post_sec=_float(g("CLIP_POST_SEC"), 10.0),
-            clip_max_sec=_float(g("CLIP_MAX_SEC"), 120.0),
+            clip_post_sec=_float(g("CLIP_POST_SEC"), 30.0),
+            clip_max_sec=_float(g("CLIP_MAX_SEC"), 300.0),
+            first_clip_sec=_float(g("FIRST_CLIP_SEC"), 10.0),
             video_width=_int(g("VIDEO_WIDTH"), 1280),
             video_height=_int(g("VIDEO_HEIGHT"), 720),
             video_fps=_int(g("VIDEO_FPS"), 15),
@@ -281,7 +283,7 @@ class Config:
             if getattr(self, name) < 1:
                 problems.append(f"{name.upper()} must be 1 or more")
         for name in ("high_temp_f", "high_temp_reset_f", "health_text_gap_min", "motion_text_cooldown_min",
-                     "temp_sensor_remind_hours", "min_free_gb", "clip_pre_sec", "motion_area_pct",
+                     "temp_sensor_remind_hours", "min_free_gb", "clip_pre_sec", "motion_area_pct", "first_clip_sec",
                      "email_max_attach_mb"):
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
@@ -301,5 +303,7 @@ class Config:
                 elif not 0 <= pin <= 27:
                     problems.append(f"{name.upper()} must be a GPIO number from 0 to 27, e.g. 22")
                 used[pin] = name.upper()
+        if self.first_clip_sec >= self.clip_max_sec:
+            problems.append("FIRST_CLIP_SEC must be less than CLIP_MAX_SEC (or 0 to turn it off)")
         if problems:
             raise ConfigError("; ".join(problems))

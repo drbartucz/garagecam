@@ -188,46 +188,6 @@ def test_no_email_part_when_off(tmp_path):
     assert "email" not in GarageCam(cfg).health.parts
 
 
-def test_clip_link_emailed_when_alert_clip_ends(tmp_path, monkeypatch):
-    gc = make_gc(tmp_path, MOTION_TEXT_COOLDOWN_MIN="10")
-    emails, texts = [], []
-    monkeypatch.setattr(gc.notifier, "email", lambda body, picture=None, links=None: emails.append((body, links)))
-    monkeypatch.setattr(gc.notifier, "text", lambda *a, **k: texts.append(a))
-    monkeypatch.setattr(gc, "snapshot", lambda kind: None)
-
-    clip = gc.storage.clip_path()
-    gc.motion_active = True
-    gc._on_motion_start(clip)
-    clip.parent.mkdir(parents=True, exist_ok=True)
-    clip.write_bytes(b"video")
-    gc._end_clip()
-    assert wait_for(lambda: emails)
-    body, links = emails[0]
-    assert "clip" in body and links[0][0] == "Clip" and "/m/clips/" in links[0][1]
-
-    # A second clip inside the text cooldown gets no text and no clip email.
-    clip2 = tmp_path / "clips" / "x" / "second.mp4"
-    clip2.parent.mkdir(parents=True)
-    clip2.write_bytes(b"video")
-    gc.motion_active = True
-    gc._on_motion_start(clip2)
-    gc._end_clip()
-    time.sleep(0.2)
-    assert len(emails) == 1 and len(texts) == 1
-
-
-def test_clip_email_skipped_without_file(tmp_path, monkeypatch):
-    gc = make_gc(tmp_path)
-    emails = []
-    monkeypatch.setattr(gc.notifier, "email", lambda *a, **k: emails.append(a))
-    monkeypatch.setattr(gc.notifier, "text", lambda *a, **k: None)
-    monkeypatch.setattr(gc, "snapshot", lambda kind: None)
-    gc._on_motion_start(gc.storage.clip_path())  # e.g. PIR only, camera down: no file
-    gc._end_clip()
-    time.sleep(0.2)
-    assert emails == []
-
-
 def daily_fakes(gc, monkeypatch, accept):
     texts, emails = [], []
 

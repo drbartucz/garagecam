@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import logging
+import queue
 import tempfile
 import threading
 import time
 import urllib.request
 from collections import deque
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import sysinfo
 from .alarm import AlarmManager
+from .clipjoin import join_clips
 from .camera import Camera, MotionDetector, NoCamera, make_camera
 from .config import Config
 from .gpio import PIR, POWER_POLL_SEC, Siren, SirenPower, SupplyPower
@@ -52,6 +55,26 @@ def open_storage(cfg: Config) -> tuple[Storage, str | None]:
                   f"saving to {fallback} for now, which is lost on reboot")
         cfg.data_dir = fallback
         return Storage(fallback, cfg.retention_days, cfg.min_free_gb), reason
+
+
+@dataclass
+class MotionEvent:
+    """A motion alert's clip: recorded as first (FIRST_CLIP_SEC) + rest, then joined into full."""
+    full: Path
+    started: float
+    when: str
+    first: Path | None = None
+    rest: Path | None = None
+    ended: float = 0.0
+    hit_max: bool = False
+
+
+def _duration(sec: float) -> str:
+    sec = max(1, round(sec))
+    if sec < 60:
+        return f"{sec} s"
+    m, s = divmod(sec, 60)
+    return f"{m} min {s} s" if s else f"{m} min"
 
 
 class GarageCam:
@@ -116,8 +139,9 @@ class GarageCam:
         self.minute_temps.extend(self.storage.temps_since(time.time() - 86400))
         self.motion_active = False
         self.last_motion_text = 0.0
-        self._clip: Path | None = None  # the clip being recorded
-        self._alert_clip: tuple[Path, float] | None = None  # clip that got a motion text, and when
+        self._event: MotionEvent | None = None  # the motion alert being recorded
+        self._msgs: queue.Queue = queue.Queue()
+        self._msg_worker: threading.Thread | None = None
         self.started = time.time()
         self._stop = threading.Event()
         self._daily: dict | None = None  # today's daily check progress (also in state.json)
@@ -420,13 +444,12 @@ class GarageCam:
                     if not self.motion_active:
                         self.motion_active = True
                         clip_started = now
-                        clip = self.storage.clip_path()
-                        self.camera.start_clip(clip)
-                        self._on_motion_start(clip)
+                        self._start_clip(now)
                 elif self.motion_active and now - last_seen > self.cfg.clip_post_sec:
                     self._end_clip()
                 if self.motion_active and now - clip_started > self.cfg.clip_max_sec:
-                    self._end_clip()  # a new clip starts if motion is still going
+                    self._end_clip(hit_max=True)  # a new clip starts if motion is still going
+                self._maybe_split(now)
             except Exception as err:
                 if self._camera_errors <= 1:
                     log.exception("Motion loop error")
@@ -435,50 +458,123 @@ class GarageCam:
                 self._stop.wait(5)
             self._stop.wait(0.2)
 
-    def _end_clip(self) -> None:
+    # Motion alerts come in three stages (John's plan, 2026-12-13), each a text and
+    # an email: 1) right away, with a picture and the live link; 2) once the first
+    # FIRST_CLIP_SEC of video are recorded, a link to that short clip; 3) when the
+    # motion has stopped for CLIP_POST_SEC (or after CLIP_MAX_SEC), a link to the
+    # full clip. Clips outside an alert (the cooldown) are saved without messages.
+
+    def _start_clip(self, now: float) -> None:
+        clip = self.storage.clip_path()
+        alert = now - self.last_motion_text >= self.cfg.motion_text_cooldown_min * 60
+        ev = None
+        record = clip
+        if alert:
+            ev = MotionEvent(full=clip, started=now, when=self._fmt_time(now))
+            if self.cfg.first_clip_sec > 0:
+                record = ev.first = clip.with_name(clip.stem + "_first" + clip.suffix)
+            self.last_motion_text = now
+        self._event = ev
+        self.camera.start_clip(record)
+        self.storage.log_event("motion", clip=str(clip.relative_to(self.cfg.data_dir)), alert=alert)
+        if alert:
+            self._motion_alert(ev)
+
+    def _maybe_split(self, now: float) -> None:
+        ev = self._event
+        if (ev and self.motion_active and ev.first and not ev.rest
+                and now - ev.started >= self.cfg.first_clip_sec):
+            ev.rest = ev.full.with_name(ev.full.stem + "_rest" + ev.full.suffix)
+            self.camera.split_clip(ev.rest)
+            self._queue_message(self._first_clip_message, ev)
+
+    def _end_clip(self, hit_max: bool = False) -> None:
         self.camera.stop_clip()
         self.motion_active = False
-        clip, self._clip = self._clip, None
-        if self._alert_clip and clip == self._alert_clip[0]:
-            started = self._alert_clip[1]
-            self._alert_clip = None
-            threading.Thread(target=self._email_clip, args=(clip, started),
-                             name="clip-email", daemon=True).start()
+        ev, self._event = self._event, None
+        if ev:
+            ev.ended, ev.hit_max = time.time(), hit_max
+            self._queue_message(self._full_clip_message, ev)
 
-    def _email_clip(self, clip: Path, started: float) -> None:
-        """Follow-up email with the link to the clip that got a motion alert, once
-        it has finished recording (John's choice: the text is not repeated)."""
-        try:
-            if not clip.exists() or clip.stat().st_size == 0:
-                log.info("No clip file to email (%s)", clip)
-                return
-            when = self._fmt_time(started)
-            secs = max(1, round(time.time() - started))
-            link = self.notifier.link_for(clip)
-            body = f"Garage motion clip from {when} is ready ({secs} s)."
-            if not link:
-                body += f" It is saved on the Pi as {clip.relative_to(self.cfg.data_dir).as_posix()}."
-            self.notifier.email(body, links=[("Clip", link)] if link else None)
-        except Exception:
-            log.exception("Couldn't email the motion clip link")
+    def _queue_message(self, fn, *args) -> None:
+        """Motion messages go out one at a time, in order, off the motion loop."""
+        if self._msg_worker is None or not self._msg_worker.is_alive():
+            self._msg_worker = threading.Thread(target=self._message_worker, name="motion-messages", daemon=True)
+            self._msg_worker.start()
+        self._msgs.put((fn, args))
 
-    def _on_motion_start(self, clip) -> None:
-        self._clip = clip
-        self.storage.log_event("motion", clip=str(clip.relative_to(self.cfg.data_dir)))
-        if time.time() - self.last_motion_text < self.cfg.motion_text_cooldown_min * 60:
-            return
-        self.last_motion_text = time.time()
-        self._alert_clip = (clip, self.last_motion_text)
-        when = f"{datetime.now(self.tz):%I:%M %p}".lstrip("0")
+    def _message_worker(self) -> None:
+        while True:
+            fn, args = self._msgs.get()
+            try:
+                fn(*args)
+            except Exception:
+                log.exception("Motion message failed")
+            finally:
+                self._msgs.task_done()
+
+    def _live(self) -> str:
+        return f" Live: {self.cfg.public_base_url}" if self.cfg.public_base_url else ""
+
+    def _motion_alert(self, ev: "MotionEvent") -> None:
         picture = self.snapshot("motion")
-        body = f"Motion in the garage at {when}. Clip saved. Live: {self.cfg.public_base_url or 'n/a'}"
+        body = f"Motion in the garage at {ev.when}.{self._live()}"
         if self.cfg.siren_enabled:
             body += " Reply SIREN to sound the siren."
-        threading.Thread(
-            target=self.notifier.text,
-            args=(body, picture),
-            daemon=True,
-        ).start()
+        self._queue_message(self.notifier.text, body, picture)
+
+    @staticmethod
+    def _usable(path: Path | None) -> bool:
+        try:
+            return path is not None and path.stat().st_size > 0
+        except OSError:
+            return False
+
+    def _first_clip_message(self, ev: "MotionEvent") -> None:
+        link = self.notifier.link_for(ev.first) if self._usable(ev.first) else None
+        if not link:
+            log.info("No first clip to send for %s", ev.full.name)
+            return
+        secs = round(self.cfg.first_clip_sec)
+        self.notifier.text(f"Garage motion at {ev.when}: first {secs} seconds. Clip: {link}{self._live()}")
+
+    def _full_clip_message(self, ev: "MotionEvent") -> None:
+        clip, label = self._finish_clip(ev)
+        took = _duration(ev.ended - ev.started)
+        link = self.notifier.link_for(clip) if clip else None
+        if not link:
+            log.info("No clip to send for the motion at %s", ev.when)
+            return
+        if ev.hit_max:
+            body = (f"Garage motion from {ev.when} is still going after {took}. {label}: {link}{self._live()} "
+                    f"Recording goes on; the next motion text comes after the "
+                    f"{self.cfg.motion_text_cooldown_min:g} min pause.")
+        else:
+            body = f"Garage motion from {ev.when} has stopped ({took}). {label}: {link}{self._live()}"
+        self.notifier.text(body)
+
+    def _finish_clip(self, ev: "MotionEvent") -> tuple[Path | None, str]:
+        """Make the full clip file. Returns it and a label, or (None, "") if no
+        video was recorded (camera down)."""
+        if ev.first is None:  # recorded straight into the full clip
+            return (ev.full, "Full clip") if self._usable(ev.full) else (None, "")
+        if ev.rest is None or not self._usable(ev.rest):
+            # Motion ended before the split (or nothing after it): the first part is all of it.
+            if not self._usable(ev.first):
+                return None, ""
+            ev.first.replace(ev.full)
+            if ev.rest:
+                ev.rest.unlink(missing_ok=True)
+            return ev.full, "Full clip"
+        if not self._usable(ev.first):
+            return ev.rest, "Clip"
+        try:
+            join_clips([ev.first, ev.rest], ev.full)
+            ev.rest.unlink(missing_ok=True)
+            return ev.full, "Full clip"
+        except Exception:
+            log.exception("Couldn't join %s and %s; sending the second part", ev.first.name, ev.rest.name)
+            return ev.rest, "Rest of the clip (after the first part)"
 
     # ------------------------------------------------------------------ schedules
 

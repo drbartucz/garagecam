@@ -109,7 +109,7 @@ class Notifier:
         if not self.mailer.enabled:
             return False
         links = list(links or [])
-        if self.cfg.public_base_url:
+        if self.cfg.public_base_url and f"Live: {self.cfg.public_base_url}" not in body:
             links.append(("Live view", self.cfg.public_base_url))
         try:
             return self.mailer.send(body, picture, links)

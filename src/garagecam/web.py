@@ -76,7 +76,7 @@ PAGE = """<!doctype html>
 </ul></details>
 <details open><summary>Motion clips (kept {{ days }} days)</summary>
 {% for day, files in clips.items() %}<h3>{{ day }}</h3>
- {% for f in files %}<a href="files/clips/{{ day }}/{{ f }}">{{ f[:2] }}:{{ f[2:4] }}:{{ f[4:6] }}</a> {% endfor %}
+ {% for f in files %}<a href="files/clips/{{ day }}/{{ f }}">{{ f[:2] }}:{{ f[2:4] }}:{{ f[4:6] }}{% if "_first" in f %} (first {{ first_sec }} s){% elif "_rest" in f %} (rest){% endif %}</a> {% endfor %}
 {% else %}<p>No clips yet.</p>{% endfor %}
 </details>
 </main></body></html>"""
@@ -124,7 +124,7 @@ def create_app(gc) -> Flask:
 
     @app.get("/")
     def index():
-        return render_template_string(PAGE, s=gc.status(), clips=gc.storage.list_clips(),
+        return render_template_string(PAGE, s=gc.status(), clips=gc.storage.list_clips(), first_sec=f"{gc.cfg.first_clip_sec:g}",
                                       days=cfg.retention_days, simulate=cfg.simulate,
                                       siren_enabled=cfg.siren_enabled, siren_minutes=f"{cfg.siren_max_sec / 60:g}")
 

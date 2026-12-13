@@ -56,6 +56,10 @@ class Camera:
     def start_clip(self, path: Path) -> None: raise NotImplementedError
     def stop_clip(self) -> None: raise NotImplementedError
 
+    def split_clip(self, path: Path) -> None:
+        """Close the clip being recorded and go on recording into path."""
+        raise NotImplementedError
+
 
 class NoCamera(Camera):
     """Stand-in while the real camera can't be opened. The live view stays blank."""
@@ -72,6 +76,7 @@ class NoCamera(Camera):
 
     def start_clip(self, path: Path) -> None: ...
     def stop_clip(self) -> None: ...
+    def split_clip(self, path: Path) -> None: ...
 
 
 class PiCamera(Camera):
@@ -160,6 +165,20 @@ class PiCamera(Camera):
                 self.circular.close_output()
                 self._recording = False
 
+    def split_clip(self, path: Path) -> None:
+        # The circular buffer runs CLIP_PRE_SEC behind: frames it still holds go
+        # to the new file (from its first keyframe, at most 1 s later), so the
+        # two parts meet with no repeat and a gap under a second.
+        from picamera2.outputs import PyavOutput
+
+        with self._lock:
+            if not self._recording:
+                return
+            self.circular.close_output()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self.circular.open_output(PyavOutput(str(path)))
+            log.info("Clip continues in %s", path)
+
 
 class SimCamera(Camera):
     """Fake camera for testing on a PC: draws a moving box with a timestamp."""
@@ -223,6 +242,11 @@ class SimCamera(Camera):
         if self._clip is not None:
             self._clip.write_bytes(b"simulated clip, %.1f s" % (time.time() - self._clip_start))
             self._clip = None
+
+    def split_clip(self, path: Path) -> None:
+        if self._clip is not None:
+            self.stop_clip()
+            self.start_clip(path)
 
 
 def make_camera(cfg) -> Camera:
