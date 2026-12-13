@@ -116,9 +116,9 @@ def send_test_text(cfg: Config, out=print) -> int:
         reason = explain(err, "camera")
         note = f" (No picture: {reason}.)"
         out(f"No picture: {reason}")
-    sent = notifier.text("Garage cam test text." + note, picture)
-    out(f"Sent to {sent} of {len(cfg.alert_numbers)} number(s).")
-    return 0 if sent else 1
+    queued: list[str] = []
+    notifier.text("Garage cam test text." + note, picture, accepted=queued)
+    return _queued_report(queued, cfg.alert_numbers, out)
 
 
 # --------------------------------------------------------------------------- readings
@@ -199,32 +199,55 @@ def read_sensors(cfg: Config, watch: bool = False, interval: float = 2.0,
 
 def send_plain_text(cfg: Config, message: str, out=print) -> int:
     """Send exactly this message to the alert numbers, no picture."""
-    sent = Notifier(cfg, cfg.data_dir).text(message)
-    out(f"Sent to {sent} of {len(cfg.alert_numbers)} number(s).")
-    return 0 if sent else 1
+    queued: list[str] = []
+    Notifier(cfg, cfg.data_dir).text(message, accepted=queued)
+    return _queued_report(queued, cfg.alert_numbers, out)
+
+
+def _queued_report(queued: list[str], numbers: list[str], out) -> int:
+    failed = [n for n in numbers if n not in queued]
+    out(f"Twilio queued it for {len(queued)} of {len(numbers)} number(s)"
+        + (f"; NOT accepted for {', '.join(failed)}." if failed else "."))
+    out("Queued means Twilio accepted it; it is not yet confirmed delivered.")
+    return 0 if queued and not failed else 1
+
+
+def _service_maybe_sending(err, out) -> int:
+    out(f"The running service didn't answer in time ({err}). It may still be sending the "
+        "daily check, so it wasn't sent again from here. Check your phone, or: "
+        "journalctl -u garagecam -n 50")
+    return 1
 
 
 def send_daily_check(cfg: Config, out=print) -> int:
     """Send the noon daily check now. Asks the running service to send it (its own
-    24 h numbers and picture); if the service isn't running, builds it here."""
+    24 h numbers and picture); only if nothing is listening (connection refused)
+    does it build the check here, so it is never sent twice."""
+    import json
+    import socket
     import urllib.error
     import urllib.request
 
     host = "127.0.0.1" if cfg.web_host in ("0.0.0.0", "") else cfg.web_host
     url = f"http://{host}:{cfg.web_port}/daily-check"
     try:
-        req = urllib.request.Request(url, data=b"", method="POST")
-        with urllib.request.urlopen(req, timeout=60):
-            pass
-        out("The running service sent the daily check.")
-        return 0
+        req = urllib.request.Request(url, data=b"", method="POST", headers={"Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            result = json.loads(resp.read())
+        out("Asked the running service to send the daily check.")
+        return _queued_report(result.get("queued", []), cfg.alert_numbers, out)
     except urllib.error.HTTPError as err:
-        if err.code in (302, 303):
-            out("The running service sent the daily check.")
-            return 0
-        out(f"The service answered {err.code}; building the daily check here instead.")
-    except OSError:
+        out(f"The running service answered with an error ({err.code}); nothing more was tried. "
+            "See: journalctl -u garagecam -n 50")
+        return 1
+    except urllib.error.URLError as err:
+        if not isinstance(err.reason, ConnectionRefusedError):
+            return _service_maybe_sending(err.reason, out)
         out("The service isn't running; building the daily check here.")
+    except ConnectionRefusedError:
+        out("The service isn't running; building the daily check here.")
+    except (TimeoutError, socket.timeout, OSError, ValueError) as err:
+        return _service_maybe_sending(err, out)
 
     from .app import GarageCam
 
@@ -246,9 +269,9 @@ def send_daily_check(cfg: Config, out=print) -> int:
                 gc.health.fail("temp", explain(err))
         text = gc.daily_text(gc.status())
         picture = gc.snapshot("daily")
-        sent = gc.notifier.text(text, picture)
+        queued: list[str] = []
+        gc.notifier.text(text, picture, accepted=queued)
         out(text)
-        out(f"Sent to {sent} of {len(cfg.alert_numbers)} number(s).")
-        return 0 if sent else 1
+        return _queued_report(queued, cfg.alert_numbers, out)
     finally:
         gc.stop()

@@ -50,7 +50,9 @@ PAGE = """<!doctype html>
  </ul>Retried every minute. Motion uses: {{ s.motion_source }}.</div>{% endif %}
 <img class="live" src="stream.mjpg" alt="Live garage camera">
 {% if siren_enabled %}<div class="sirenbar">
- {% if s.alarm.siren_on %}<b>Siren is sounding.</b>
+ {% if s.alarm.siren_state == "uncertain" %}<b>Siren relay did not take OFF: the siren may still be sounding. Retrying every few seconds; check the garage.</b>
+  <form method="post" action="siren-off" style="display:inline"><button class="ack">Stop siren</button></form>
+ {% elif s.alarm.siren_on %}<b>Siren is sounding.</b>
   <form method="post" action="siren-off" style="display:inline"><button class="ack">Stop siren</button></form>
  {% else %}<form method="post" action="siren-on" onsubmit="return confirm('Sound the garage siren now?')">
   <button class="siren">Sound siren</button> stops by itself after {{ siren_minutes }} min</form>
@@ -162,7 +164,9 @@ def create_app(gc) -> Flask:
 
     @app.post("/siren-test")
     def siren_test():
-        gc.siren.on(3)
+        if gc.alarm.active or gc.siren.is_on:
+            return "The siren is already sounding (or an alarm is active), so no test now.", 409
+        gc.siren.test(3)
         return redirect("./")
 
     @app.post("/test-text")
@@ -172,7 +176,10 @@ def create_app(gc) -> Flask:
 
     @app.post("/daily-check")
     def daily_check():
-        gc.send_daily_check()
+        queued = gc.send_daily_check()
+        if request.accept_mimetypes.best == "application/json":  # python -m garagecam --daily-check
+            numbers = gc.cfg.alert_numbers
+            return jsonify(queued=queued, failed=[n for n in numbers if n not in queued])
         return redirect("./")
 
     @app.post("/sim-motion")

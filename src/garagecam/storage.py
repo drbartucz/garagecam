@@ -23,6 +23,24 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 PRUNED_DIRS = ("clips", "snapshots", "temps", "events")
+DRIVE_ROOTS = ("/mnt", "/media")  # a DATA_DIR under these must be on a mounted drive
+
+
+def check_mounted(data_dir: Path, roots=DRIVE_ROOTS) -> None:
+    """Raise OSError if data_dir is under /mnt or /media but no drive is mounted
+    there. Otherwise files would quietly fill the boot drive's empty mount folder."""
+    if os.name != "posix":
+        return
+    path = Path(os.path.abspath(data_dir))
+    for root in map(Path, roots):
+        if path == root or root not in path.parents:
+            continue
+        p = path
+        while p != root:
+            if p.exists() and os.path.ismount(p):
+                return
+            p = p.parent
+        raise OSError(f"{data_dir} is under {root} but no drive is mounted there")
 
 
 class Storage:
@@ -34,6 +52,7 @@ class Storage:
         # Called after each log write with None, or the OSError if it failed
         # (disk full, drive gone). Set by the app to track storage health.
         self.on_write = None
+        check_mounted(self.root)
         for d in PRUNED_DIRS:
             (self.root / d).mkdir(parents=True, exist_ok=True)
 

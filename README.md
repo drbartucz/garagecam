@@ -4,11 +4,11 @@ Monitor the temperature and camera in a detached garage with a Raspberry Pi 4B.
 
 - **Fire and heat alarm.** Above **150°F**, or a rise of **15°F per minute or faster**, it texts everyone a picture, sounds a siren in the garage, and **phones everyone every 3 minutes until someone presses 1**. You can also silence it by replying `OK` to the text or from the web page.
 - **Motion.** Motion texts a picture (at most one text every 10 minutes) and saves a video clip that starts 5 seconds before the motion.
-- **Remote siren.** If a motion picture shows someone who shouldn't be there, reply `SIREN` to any garage text, or press **Sound siren** on the live view page. Reply `OFF` (or press **Stop siren**) to silence it; it shuts off by itself after 5 minutes (`SIREN_MAX_SEC`). Everyone on the alert list gets a text saying who turned it on or off.
-- **Daily check.** At **12:00 noon Central** every day you get a text with a picture, the temperature, the 24-hour low and high, motion count, disk space, WiFi signal and Pi health.
+- **Remote siren.** If a motion picture shows someone who shouldn't be there, reply `SIREN` to any garage text, or press **Sound siren** on the live view page. Reply `OFF` (or press **Stop siren**) to silence it; it shuts off by itself 5 minutes after it started (`SIREN_MAX_SEC`); more SIREN replies don't make it run longer, and the 3-second **Test siren** button does nothing while the siren is sounding. Everyone on the alert list gets a text saying who turned it on or off.
+- **Daily check.** At **12:00 noon Central** every day you get a text with a picture, the temperature, the 24-hour low and high, motion count, disk space, WiFi signal and Pi health. If Twilio doesn't accept it for a number, it tries that number again up to 3 times, 10 minutes apart; numbers that already got it aren't texted twice.
 - **Offline alert.** The Pi checks in with [Healthchecks.io](https://healthchecks.io) every 5 minutes. If power or WiFi goes out, Healthchecks.io alerts you, because the Pi can't.
 - **Live view.** A live camera page at `https://garagecam.bartucz.com`, behind a Cloudflare login, through a Cloudflare Tunnel. No router ports are opened.
-- **30 days** of clips, pictures, temperature logs and events are kept on a USB SSD.
+- **30 days** of clips, pictures, temperature logs and events are kept on the Pi's USB boot drive, in `~/garagecam-data`.
 
 All thresholds and timings are settings in `.env` (see [.env.example](.env.example)).
 
@@ -26,7 +26,7 @@ Prices are rough and change often.
 | PIR motion sensor (HC-SR501 or Adafruit PIR) | Motion counts only when the camera and the PIR agree (`MOTION_SOURCE=both`, the default), which cuts false alarms from bugs, shadows and headlights. | $5–10 |
 | 1-channel 5 V relay module, **active-high** trigger | Switches the siren. See the wiring note. | $5–8 |
 | 12 V piezo siren, 110–120 dB, plus 12 V 2 A power supply | | $15–25 |
-| 128 GB or larger USB 3 SSD or a quality USB flash drive | 30 days of clips. SD cards wear out under constant writes. | $20–30 |
+| 128 GB or larger USB 3 flash drive (or SSD) to boot from | Holds the OS and 30 days of clips; no microSD card. SD cards wear out under constant writes. | $20–30 |
 | Case with ventilation, mounted away from heat sources | The Pi itself should stay under ~120°F air temperature in normal use. | $10–15 |
 | **Network: 2× Ubiquiti NanoStation 5AC Loco** (or similar point-to-point bridge pair) | For 150 ft line of sight this is far more reliable than a WiFi dongle through a window. One at the house plugged into your router, one at the garage plugged into the Pi's Ethernet port. | ~$100 pair |
 | Alternative: USB WiFi adapter with external antenna (Alfa AWUS036ACM) | Cheaper, works if the house WiFi reaches the garage window. | $35–45 |
@@ -54,14 +54,8 @@ Temperature sensor (I2C)          PIR sensor                Siren relay module
 
 ### 1. Raspberry Pi
 
-1. Flash **Raspberry Pi OS Lite (64-bit)** with Raspberry Pi Imager. In its settings set the hostname (`garagecam`), your user, WiFi (or skip it if you use the bridge's Ethernet), and turn on SSH.
-2. Plug in the SSD and mount it at `/mnt/ssd`:
-   ```bash
-   sudo mkfs.ext4 -L garagessd /dev/sda1        # erases the drive
-   sudo mkdir -p /mnt/ssd
-   echo 'LABEL=garagessd /mnt/ssd ext4 defaults,nofail,noatime 0 2' | sudo tee -a /etc/fstab
-   sudo mount -a && sudo mkdir -p /mnt/ssd/garagecam && sudo chown $USER /mnt/ssd/garagecam
-   ```
+1. Flash **Raspberry Pi OS Lite (64-bit)** onto the USB flash drive with Raspberry Pi Imager. In its settings set the hostname (`garagecam`), your user, WiFi (or skip it if you use the bridge's Ethernet), and turn on SSH.
+2. Boot the Pi from the USB drive, with no microSD card in it. If it won't boot from USB, its bootloader only tries the SD card: in Imager choose **Misc utility images > Bootloader > USB Boot**, write that to a spare microSD card, boot the Pi from it once (the green light blinks steadily when done), then remove the card. Clips and logs go to `~/garagecam-data` on the same drive (`DATA_DIR`), so there is nothing to mount.
 3. Get the code and install:
    ```bash
    sudo apt install -y git

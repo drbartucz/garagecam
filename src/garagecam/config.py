@@ -7,7 +7,9 @@ See .env.example for a commented list.
 from __future__ import annotations
 
 import os
+import math
 import re
+from zoneinfo import ZoneInfo
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
@@ -118,7 +120,7 @@ class Config:
     healthcheck_interval_sec: float = 300.0
 
     # Storage
-    data_dir: Path = Path("/mnt/ssd/garagecam")
+    data_dir: Path = Path("~/garagecam-data").expanduser()
     retention_days: int = 30
     min_free_gb: float = 5.0
 
@@ -181,7 +183,7 @@ class Config:
             daily_check_time=g("DAILY_CHECK_TIME", "12:00").strip(),
             healthcheck_url=g("HEALTHCHECK_URL", "").strip(),
             healthcheck_interval_sec=_float(g("HEALTHCHECK_INTERVAL_SEC"), 300.0),
-            data_dir=Path(g("DATA_DIR", "./data" if simulate else "/mnt/ssd/garagecam")),
+            data_dir=Path(g("DATA_DIR", "") or ("./data" if simulate else "~/garagecam-data")).expanduser(),
             retention_days=_int(g("RETENTION_DAYS"), 30),
             min_free_gb=_float(g("MIN_FREE_GB"), 5.0),
             web_host=g("WEB_HOST", "127.0.0.1").strip(),
@@ -207,7 +209,28 @@ class Config:
             problems.append("TEMP_SENSOR must be bme280, sht31 or sim")
         if self.camera not in {"picamera2", "sim"}:
             problems.append("CAMERA must be picamera2 or sim")
-        if not re.match(r"^\d{1,2}:\d{2}$", self.daily_check_time):
-            problems.append("DAILY_CHECK_TIME must look like 12:00")
+        m = re.match(r"^(\d{1,2}):(\d{2})$", self.daily_check_time)
+        if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+            problems.append("DAILY_CHECK_TIME must be a time of day like 12:00 (00:00 to 23:59)")
+        try:
+            ZoneInfo(self.timezone)
+        except Exception:
+            problems.append(f"TIMEZONE {self.timezone!r} is not a known time zone, e.g. America/Chicago")
+        # Settings that control polling, timeouts and retries: a zero, negative, nan
+        # or inf value would spin a loop, never fire, or never stop.
+        for name in ("temp_poll_sec", "rise_window_sec", "rise_rate_f_per_min", "siren_max_sec",
+                     "call_repeat_min", "healthcheck_interval_sec", "clip_post_sec", "clip_max_sec",
+                     "media_link_hours"):
+            value = getattr(self, name)
+            if not (isinstance(value, (int, float)) and math.isfinite(value) and value > 0):
+                problems.append(f"{name.upper()} must be a number above 0 (got {value})")
+        for name in ("sensor_fail_count", "call_max_rounds", "retention_days"):
+            if getattr(self, name) < 1:
+                problems.append(f"{name.upper()} must be 1 or more")
+        for name in ("high_temp_f", "high_temp_reset_f", "health_text_gap_min", "motion_text_cooldown_min",
+                     "temp_sensor_remind_hours", "min_free_gb", "clip_pre_sec", "motion_area_pct"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value < 0:
+                problems.append(f"{name.upper()} must be a number 0 or above (got {value})")
         if problems:
             raise ConfigError("; ".join(problems))

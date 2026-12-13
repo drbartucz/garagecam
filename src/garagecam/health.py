@@ -18,6 +18,8 @@ from dataclasses import dataclass
 
 log = logging.getLogger(__name__)
 
+EREMOTEIO = getattr(errno, "EREMOTEIO", 121)  # I2C device gone; 121 on Linux, no name on Windows
+
 
 @dataclass
 class Part:
@@ -120,7 +122,7 @@ def explain(err: BaseException, part: str = "") -> str:
     text = str(err) or err.__class__.__name__
     low = text.lower()
     code = getattr(err, "errno", None)
-    if code == errno.EREMOTEIO or "remote i/o" in low or "no i2c device" in low:
+    if code == EREMOTEIO or "remote i/o" in low or "no i2c device" in low:
         return "no answer on I2C: check the wiring and the address"
     if isinstance(err, FileNotFoundError) and "i2c" in low:
         return "I2C is turned off: enable it with sudo raspi-config"

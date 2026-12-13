@@ -3,8 +3,6 @@
 Description=garagecam temperature alarm, motion camera and live view
 After=network-online.target local-fs.target
 Wants=network-online.target
-# Wait for the USB SSD. Change if DATA_DIR is somewhere else.
-RequiresMountsFor=/mnt/ssd
 
 [Service]
 User=__USER__

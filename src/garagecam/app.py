@@ -27,6 +27,10 @@ log = logging.getLogger(__name__)
 RETRY_SEC = 60  # how often to try reopening a part that isn't working
 CAMERA_RETRY_SEC = 300
 CAMERA_FAIL_COUNT = 10  # motion loop errors in a row before the camera counts as failed
+SNAPSHOT_TIMEOUT_SEC = 10  # a text waits at most this long for its picture
+DAILY_RETRIES = 3  # extra tries for numbers Twilio didn't accept, DAILY_RETRY_MIN apart
+DAILY_RETRY_MIN = 10
+FALLBACK_DATA_DIR = Path(tempfile.gettempdir()) / "garagecam-data"
 
 
 def daily_check_due(now_local: datetime, last_sent_date: str | None, hhmm: str) -> bool:
@@ -43,7 +47,7 @@ def open_storage(cfg: Config) -> tuple[Storage, str | None]:
     try:
         return Storage(cfg.data_dir, cfg.retention_days, cfg.min_free_gb), None
     except OSError as err:
-        fallback = Path(tempfile.gettempdir()) / "garagecam-data"
+        fallback = FALLBACK_DATA_DIR
         reason = (f"can't use DATA_DIR {cfg.data_dir} ({explain(err)}); "
                   f"saving to {fallback} for now, which is lost on reboot")
         cfg.data_dir = fallback
@@ -76,6 +80,7 @@ class GarageCam:
         self.notifier = Notifier(cfg, cfg.data_dir)
         self.notifier.on_result = self._texts_result
         self.siren = Siren(cfg.siren_enabled, cfg.siren_gpio, cfg.siren_active_high, cfg.siren_max_sec, cfg.simulate)
+        self.siren.on_result = self._siren_result
         self._open_siren()
         self.alarm = AlarmManager(cfg, self.notifier, self.siren, self.storage.log_event)
         self.sensor = None
@@ -96,6 +101,7 @@ class GarageCam:
         self.last_motion_text = 0.0
         self.started = time.time()
         self._stop = threading.Event()
+        self._daily: dict | None = None  # today's daily check progress (also in state.json)
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -156,11 +162,20 @@ class GarageCam:
 
     def _storage_wrote(self, err) -> None:
         if err is None:
-            if self.cfg.data_dir == Path(tempfile.gettempdir()) / "garagecam-data":
+            if self.cfg.data_dir == FALLBACK_DATA_DIR:
                 return  # still on the fallback folder: stays failed until restart
             self.health.ok("storage")
         else:
             self.health.fail("storage", f"can't write to {self.cfg.data_dir} ({explain(err)})")
+
+    def _siren_result(self, ok: bool, err, command: str = "on") -> None:
+        if ok:
+            self.health.ok("siren")
+        elif command == "off":
+            self.health.fail("siren", f"relay refused OFF, so the siren may still be sounding; "
+                                      f"retrying every few seconds ({explain(err)})")
+        else:
+            self.health.fail("siren", f"relay refused ON ({explain(err)})")
 
     def _texts_result(self, sent: int, tried: int, err) -> None:
         if tried and sent == 0:
@@ -206,7 +221,7 @@ class GarageCam:
                 self.camera = NoCamera(reason)
                 self.health.fail("camera", reason)
         for target, name in ((self._temp_loop, "temperature"), (self._motion_loop, "motion"),
-                             (self._schedule_loop, "schedule")):
+                             (self._schedule_loop, "schedule"), (self._heartbeat_loop, "heartbeat")):
             threading.Thread(target=target, name=name, daemon=True).start()
         self.storage.log_event("started", problems=[p.label for p in self.health.problems()])
         if self.health.all_ok:
@@ -224,13 +239,25 @@ class GarageCam:
             self.pir.close()
 
     def snapshot(self, kind: str):
+        """A picture, or None if the camera isn't working, fails, or takes longer
+        than SNAPSHOT_TIMEOUT_SEC (then the text goes out without one)."""
         if not self.health.is_ok("camera"):
             return None
-        try:
-            return self.camera.snapshot(self.storage.snapshot_path(kind))
-        except Exception as err:
-            log.warning("Snapshot failed: %s", err)
+        box: list = []
+
+        def take():
+            try:
+                box.append(self.camera.snapshot(self.storage.snapshot_path(kind)))
+            except Exception as err:
+                log.warning("Snapshot failed: %s", err)
+
+        t = threading.Thread(target=take, name="snapshot", daemon=True)
+        t.start()
+        t.join(SNAPSHOT_TIMEOUT_SEC)
+        if t.is_alive():
+            self.health.fail("camera", f"a picture took longer than {SNAPSHOT_TIMEOUT_SEC} s (camera stuck)")
             return None
+        return box[0] if box else None
 
     # ------------------------------------------------------------------ temperature
 
@@ -264,12 +291,17 @@ class GarageCam:
         if ev.kind in ("sensor_fail", "sensor_ok"):
             return  # reported through self.health
         log.warning("Temperature event %s: %s", ev.kind, ev.message)
-        self.storage.log_event("temperature", type=ev.kind, temp_f=ev.temp_f, rate=ev.rate_f_per_min)
-        picture = self.snapshot(ev.kind)
+        try:
+            self.storage.log_event("temperature", type=ev.kind, temp_f=ev.temp_f, rate=ev.rate_f_per_min)
+        except Exception:
+            log.exception("Couldn't log the temperature event")
+        take_picture = lambda: self.snapshot(ev.kind)  # noqa: E731
         if ev.escalate:
-            self.alarm.trigger(ev.kind, ev.message, picture)
+            # Siren first; the picture and texts follow in the background.
+            self.alarm.trigger(ev.kind, ev.message, take_picture)
         else:
-            self.notifier.text(ev.message, picture)
+            threading.Thread(target=lambda: self.notifier.text(ev.message, take_picture()),
+                             name="temp-text", daemon=True).start()
 
     # ------------------------------------------------------------------ motion
 
@@ -357,29 +389,81 @@ class GarageCam:
     # ------------------------------------------------------------------ schedules
 
     def _schedule_loop(self) -> None:
-        next_beat = next_prune = 0.0
+        """Part retries, part-health texts, the daily check and cleanup. Each job has
+        its own error handling, so one that keeps failing can't stop the others.
+        The heartbeat runs in its own thread (_heartbeat_loop)."""
+        next_prune = 0.0
         next_retry = time.time() + RETRY_SEC
         while not self._stop.is_set():
             now = time.time()
-            try:
-                if now >= next_retry:
-                    next_retry = now + RETRY_SEC
-                    self._retry_failed(now)
-                self.flush_health()
-                state = self.storage.load_state()
-                now_local = datetime.now(self.tz)
-                if daily_check_due(now_local, state.get("daily_sent"), self.cfg.daily_check_time):
-                    self.storage.save_state(daily_sent=now_local.date().isoformat())
-                    self.send_daily_check()
-                if self.cfg.healthcheck_url and now >= next_beat:
-                    next_beat = now + self.cfg.healthcheck_interval_sec
-                    self._heartbeat()
-                if now >= next_prune:
-                    next_prune = now + 3600
-                    self.storage.prune()
-            except Exception:
-                log.exception("Schedule loop error")
+            if now >= next_retry:
+                next_retry = now + RETRY_SEC
+                self._run_job("part retry", self._retry_failed, now)
+            self._run_job("part health text", self.flush_health)
+            self._run_job("daily check", self._daily_check_tick, datetime.now(self.tz))
+            if now >= next_prune:
+                next_prune = now + 3600
+                self._run_job("cleanup", self.storage.prune)
             self._stop.wait(15)
+
+    @staticmethod
+    def _run_job(name: str, fn, *args) -> None:
+        try:
+            fn(*args)
+        except Exception:
+            log.exception("Scheduled job %r failed", name)
+
+    def _heartbeat_loop(self) -> None:
+        """Healthchecks.io ping on its own thread, so a stuck text or a full disk
+        can't stop it. If the pings stop, Healthchecks.io tells you the Pi is down."""
+        while not self._stop.is_set():
+            if self.cfg.healthcheck_url:
+                self._heartbeat()
+            self._stop.wait(self.cfg.healthcheck_interval_sec)
+
+    # ------------------------------------------------------------------ daily check
+
+    def _load_daily(self) -> dict:
+        state = self.storage.load_state()
+        daily = state.get("daily")
+        if isinstance(daily, dict):
+            return daily
+        if state.get("daily_sent"):  # written by older versions: that day was done
+            return {"date": state["daily_sent"], "queued": list(self.cfg.alert_numbers), "tries": 1}
+        return {}
+
+    def _daily_check_tick(self, now_local: datetime) -> None:
+        """Send the daily check once the daily time has passed. If Twilio doesn't
+        accept it for some numbers, try those numbers again DAILY_RETRY_MIN later,
+        up to DAILY_RETRIES more times; numbers already queued aren't sent twice."""
+        today = now_local.date().isoformat()
+        if self._daily is None:
+            self._daily = self._load_daily()
+        d = self._daily
+        if d.get("date") != today:
+            if not daily_check_due(now_local, d.get("date"), self.cfg.daily_check_time):
+                return
+            d = self._daily = {"date": today, "queued": [], "tries": 0, "next_try": 0.0}
+        missing = [n for n in self.cfg.alert_numbers if n not in d["queued"]]
+        if not missing or d["tries"] > DAILY_RETRIES or time.time() < d.get("next_try", 0.0):
+            return
+        d["tries"] += 1
+        d["next_try"] = time.time() + DAILY_RETRY_MIN * 60
+        queued = self.send_daily_check(missing)
+        d["queued"].extend(queued)
+        still = [n for n in missing if n not in queued]
+        if still and d["tries"] > DAILY_RETRIES:
+            log.error("Daily check: gave up on %s after %d tries", ", ".join(still), d["tries"])
+            self.storage.log_event("daily_check_gave_up", numbers=still, tries=d["tries"])
+        elif still:
+            log.warning("Daily check not accepted for %s; trying again in %g min",
+                        ", ".join(still), DAILY_RETRY_MIN)
+        try:
+            self.storage.save_state(daily=d)  # kept in memory too, so a bad disk can't cause repeats
+            if self.cfg.data_dir != FALLBACK_DATA_DIR:
+                self.health.ok("storage")
+        except OSError as err:
+            self.health.fail("storage", f"can't write to {self.cfg.data_dir} ({explain(err)})")
 
     def _heartbeat(self) -> None:
         url = self.cfg.healthcheck_url
@@ -448,8 +532,14 @@ class GarageCam:
             parts.append("ALARM ACTIVE.")
         return " ".join(parts)
 
-    def send_daily_check(self) -> None:
+    def send_daily_check(self, numbers: list[str] | None = None) -> list[str]:
+        """Send the daily check to numbers (default: every alert number). Returns
+        the numbers Twilio accepted (queued; delivery isn't confirmed yet)."""
+        numbers = list(self.cfg.alert_numbers if numbers is None else numbers)
         s = self.status()
         picture = self.snapshot("daily")
-        self.notifier.text(self.daily_text(s), picture)
-        self.storage.log_event("daily_check", **{k: s[k] for k in ("temp_f", "motion_events_24h")})
+        queued: list[str] = []
+        self.notifier.text(self.daily_text(s), picture, numbers=numbers, accepted=queued)
+        self.storage.log_event("daily_check", queued=queued, tried=numbers,
+                               **{k: s[k] for k in ("temp_f", "motion_events_24h")})
+        return queued

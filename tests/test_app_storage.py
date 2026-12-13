@@ -33,6 +33,8 @@ def test_prune(tmp_path):
 
 
 def test_simulated_app_end_to_end(tmp_path):
+    import pytest
+    pytest.importorskip("numpy")  # the simulated camera draws frames with NumPy
     cfg = Config.from_env({"SIMULATE": "true", "DATA_DIR": str(tmp_path),
                            "PUBLIC_BASE_URL": "https://garagecam.example", "MEDIA_SIGNING_SECRET": "s",
                            "ALERT_PHONE_NUMBERS": "+16125551111", "TEMP_POLL_SEC": "0.05",
@@ -96,3 +98,18 @@ def test_siren_by_text_reply_and_web(tmp_path):
         assert not gc.siren.is_on
     finally:
         gc.stop()
+
+
+def test_data_dir_on_unmounted_drive_is_refused(tmp_path, monkeypatch):
+    import pytest
+    from garagecam import storage as storage_mod
+    if os.name != "posix":
+        pytest.skip("mount check is Linux only")
+    mnt = tmp_path / "mnt"
+    (mnt / "ssd").mkdir(parents=True)  # empty mount folder, no drive in it
+    with pytest.raises(OSError, match="no drive is mounted"):
+        storage_mod.check_mounted(mnt / "ssd" / "garagecam", roots=(str(mnt),))
+    real = os.path.ismount
+    monkeypatch.setattr(storage_mod.os.path, "ismount", lambda p: str(p) == str(mnt / "ssd") or real(p))
+    storage_mod.check_mounted(mnt / "ssd" / "garagecam", roots=(str(mnt),))  # mounted: fine
+    storage_mod.check_mounted(tmp_path / "garagecam-data", roots=(str(mnt),))  # not under /mnt: fine

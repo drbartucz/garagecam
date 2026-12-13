@@ -17,6 +17,28 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
+PICTURE_TIMEOUT_SEC = 15  # an alarm text waits at most this long for its picture
+
+
+def run_with_deadline(fn, timeout: float, what: str):
+    """fn() on a helper thread; its result, or None if it fails or takes longer
+    than timeout seconds (a hung camera then can't hold up a text)."""
+    box: list = []
+
+    def run():
+        try:
+            box.append(fn())
+        except Exception:
+            log.exception("%s failed", what)
+
+    t = threading.Thread(target=run, name=what, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        log.error("%s took longer than %g s; going on without it", what, timeout)
+        return None
+    return box[0] if box else None
+
 
 @dataclass
 class AlarmState:
@@ -45,7 +67,11 @@ class AlarmManager:
     def active(self) -> bool:
         return self.current is not None and self.current.acknowledged_at is None
 
-    def trigger(self, reason: str, message: str, picture: Path | None = None) -> AlarmState:
+    def trigger(self, reason: str, message: str, picture=None) -> AlarmState:
+        """Start the alarm. The siren turns on right away; the text (with a picture,
+        if one can be taken) and the calls run in the background, so a slow camera
+        or Twilio never holds up the siren. picture is a Path, or a function that
+        takes one and returns a Path or None."""
         with self._lock:
             if self.active:
                 # Already escalating: just tell everyone what changed.
@@ -54,8 +80,11 @@ class AlarmManager:
             else:
                 state = AlarmState(secrets.token_urlsafe(8), reason, message, time.time())
                 self.current, new = state, True
+                # Under the lock, so an Acknowledge can't land between the alarm
+                # starting and the siren turning on and leave the siren sounding.
+                siren_ok = self.siren.on() if self.siren.enabled else None
         if not new:
-            self.notifier.text(message + " Alarm still active.", picture)
+            self._background(self._send_text, message + " Alarm still active.", picture)
             return state
 
         self.events_log("alarm", reason=reason, message=message, alarm_id=state.id)
@@ -63,12 +92,26 @@ class AlarmManager:
         if self.cfg.calls_enabled and self.cfg.call_numbers:
             how.append("press 1 on the call")
         how.append("reply OK")
-        self.notifier.text(f"{message} To silence: {' or '.join(how)}.", picture)
-        self.siren.on()
+        body = f"{message} To silence: {' or '.join(how)}."
+        if siren_ok is False:
+            body += " The siren relay is not working, so the siren is NOT sounding."
+        self._background(self._send_text, body, picture)
         if self.cfg.calls_enabled and self.cfg.call_numbers:
             self._wake.clear()
-            threading.Thread(target=self._call_loop, args=(state,), name="alarm-calls", daemon=True).start()
+            self._background(self._call_loop, state, name="alarm-calls")
         return state
+
+    @staticmethod
+    def _background(target, *args, name: str = "alarm-text") -> None:
+        threading.Thread(target=target, args=args, name=name, daemon=True).start()
+
+    def _send_text(self, body: str, picture=None) -> None:
+        if callable(picture):
+            picture = run_with_deadline(picture, PICTURE_TIMEOUT_SEC, "alarm picture")
+        try:
+            self.notifier.text(body, picture)
+        except Exception:
+            log.exception("Alarm text failed")
 
     def _call_loop(self, state: AlarmState) -> None:
         spoken = state.message.replace("°F", " degrees").replace("°", " degrees")
@@ -93,14 +136,26 @@ class AlarmManager:
                 return False
             if alarm_id and alarm_id != state.id:
                 return False
-            state.acknowledged_by = by
-            state.acknowledged_at = time.time()
-            self.last, self.current = state, None
+            off_ok = self._ack_locked(state, by)
         self._wake.set()
-        self.siren.off()
         self.events_log("alarm_ack", alarm_id=state.id, by=by)
-        self.notifier.text(f"Garage alarm acknowledged by {by}. Siren off, calls stopped.")
+        self.notifier.text(f"Garage alarm acknowledged by {by}. {self._siren_off_words(off_ok)}, calls stopped.")
         return True
+
+    def _ack_locked(self, state: AlarmState, by: str) -> bool:
+        """Mark the alarm acknowledged and turn the siren off, both under self._lock,
+        so a new alarm can't start in between and then have its siren turned off."""
+        state.acknowledged_by = by
+        state.acknowledged_at = time.time()
+        self.last, self.current = state, None
+        return self.siren.off()
+
+    @staticmethod
+    def _siren_off_words(off_ok: bool) -> str:
+        if off_ok:
+            return "Siren off"
+        return ("The siren relay did NOT take the OFF command, so the siren may still be "
+                "sounding (retrying every few seconds)")
 
     def sound_siren(self, by: str) -> bool:
         """Turn the siren on by hand. Runs until silenced or SIREN_MAX_SEC passes."""
@@ -109,24 +164,36 @@ class AlarmManager:
         if not getattr(self.siren, "working", True):
             self.notifier.text(f"{by} asked for the garage siren, but the siren relay is not working.")
             return False
-        self.siren.on()
+        if not self.siren.on():
+            self.notifier.text(f"{by} asked for the garage siren, but the siren relay did not respond.")
+            return False
         self.events_log("siren_remote", by=by)
         minutes = round(self.siren.max_sec / 60, 1)
-        self.notifier.text(f"Garage siren turned ON by {by}. It stops by itself after "
+        self.notifier.text(f"Garage siren turned ON by {by}. It stops by itself within "
                            f"{minutes:g} min. Reply OFF to stop it now.")
         return True
 
     def silence(self, by: str) -> str | None:
         """Stop whatever is sounding: acknowledges an active alarm (siren and calls),
         otherwise just turns off a siren started by hand. Returns what it did."""
-        if self.active:
-            return "alarm" if self.acknowledge(by) else None
-        if self.siren.is_on:
-            self.siren.off()
-            self.events_log("siren_off", by=by)
-            self.notifier.text(f"Garage siren turned off by {by}.")
-            return "siren"
-        return None
+        with self._lock:  # same lock as trigger(): a new alarm can't slip in between
+            state = self.current
+            if state is not None and state.acknowledged_at is None:
+                what, off_ok = "alarm", self._ack_locked(state, by)
+            elif self.siren.is_on:
+                what, off_ok = "siren", self.siren.off()
+            else:
+                return None
+        if what == "alarm":
+            self._wake.set()
+            self.events_log("alarm_ack", alarm_id=state.id, by=by)
+            self.notifier.text(f"Garage alarm acknowledged by {by}. "
+                               f"{self._siren_off_words(off_ok)}, calls stopped.")
+        else:
+            self.events_log("siren_off", by=by, relay_ok=off_ok)
+            self.notifier.text(f"Garage siren turned off by {by}." if off_ok else
+                               f"{by} asked to stop the garage siren. {self._siren_off_words(False)}.")
+        return what
 
     def status(self) -> dict:
         s = self.current
@@ -137,5 +204,6 @@ class AlarmManager:
             "started": s.started if s else None,
             "call_rounds": s.call_rounds if s else 0,
             "siren_on": self.siren.is_on,
+            "siren_state": getattr(self.siren, "state", "on" if self.siren.is_on else "off"),
             "last_ack_by": self.last.acknowledged_by if self.last else None,
         }

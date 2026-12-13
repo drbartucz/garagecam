@@ -46,7 +46,7 @@ On the Pi: `bash scripts/install.sh` once, then `sudo systemctl restart garageca
 
 Code work only; hands-on setup steps live in John's Todoist, not here. Update this section when something gets verified on the Pi.
 
-**Verified (off the Pi only, 2026-12-05):** `pytest` passes (24 tests: alert logic, config, signed links, TwiML, alarm escalation and ack, retention, daily-check timing, a simulated end-to-end run, remote siren by text reply and web button). `SIMULATE=true` runs the web page, MJPEG stream and dry-run texts on a PC. 2026-12-13: 39 tests, adding part health (missing sensor at start, sensor dying and coming back, busy siren pin, unusable DATA_DIR, motion source fallback, `--check-config` per part, `--test-text` without a camera, `--read-sensors`, `--text`, `--daily-check` with and without the service running).
+**Verified (off the Pi only, 2026-12-05):** `pytest` passes (24 tests: alert logic, config, signed links, TwiML, alarm escalation and ack, retention, daily-check timing, a simulated end-to-end run, remote siren by text reply and web button). `SIMULATE=true` runs the web page, MJPEG stream and dry-run texts on a PC. 2026-12-13: 39 tests, adding part health (missing sensor at start, sensor dying and coming back, busy siren pin, unusable DATA_DIR, motion source fallback, `--check-config` per part, `--test-text` without a camera, `--read-sensors`, `--text`, `--daily-check` with and without the service running). 2026-12-13 (code review fixes): 64 tests, adding siren starts before a stuck camera or Twilio send, Acknowledge during a stuck text keeps the siren off with no new call rounds, relay failure still texts and calls, siren cap not extended by repeats or the test button, rejected settings (`DAILY_CHECK_TIME=25:00`, zero or nan timings, bad time zone), daily check retries only missing numbers (3 tries, 10 min apart) and survives a restart, heartbeat keeps running when state.json can't be written, `--daily-check` reports queued/not accepted and doesn't resend after a timeout. Re-review fixes: 69 tests (65 pass and 4 skip without NumPy), adding acknowledge can't silence a newer alarm, refused OFF shows the siren as uncertain and retries OFF every 5 s, a hung camera gives a text without a picture (10 s for app snapshots, 15 s for alarm pictures), DATA_DIR under /mnt or /media must be a mounted drive.
 
 **Not yet run on real hardware:**
 - Part health with real failures: SHT31 unplugged at start and mid-run (Blinka error text, reopen after reconnect), service running while `--check-config` / `--test-text` run, camera reopen after a failure.
@@ -54,7 +54,7 @@ Code work only; hands-on setup steps live in John's Todoist, not here. Update th
 - Motion tuning (`MOTION_PIXEL_THRESHOLD`, `MOTION_AREA_PCT`) with the IR light at night, and PIR + camera agreement timing (2 s window).
 - SHT31/BME280 reads through Blinka; siren relay and PIR through gpiozero on Bookworm/Trixie.
 - Live Twilio: MMS picture fetch through the tunnel and Access bypass, call TwiML and the `/twilio/ack` signature check behind Cloudflare, `/twilio/sms` replies (OK, SIREN, OFF) and the TwiML `<Message>` help replies.
-- `scripts/install.sh` and the systemd unit on a fresh Pi OS.
+- `scripts/install.sh` and the systemd unit on a fresh Pi OS (the unit no longer waits for /mnt/ssd; data is in `~/garagecam-data`).
 
 **Known gaps / ideas:**
 - No check of the `Cf-Access-Jwt-Assertion` header; the app relies on binding to 127.0.0.1 and Cloudflare Access. Web POSTs are refused when `Origin` is another site (CSRF guard).

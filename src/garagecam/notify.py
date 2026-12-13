@@ -17,6 +17,8 @@ from xml.sax.saxutils import escape
 
 log = logging.getLogger(__name__)
 
+TWILIO_TIMEOUT_SEC = 30
+
 
 # --------------------------------------------------------------------------- signed links
 
@@ -67,9 +69,12 @@ class Notifier:
         self._client = None
         self.on_result = None  # called with (sent, tried, last error) after each text
         if not cfg.dry_run:
+            from twilio.http.http_client import TwilioHttpClient
             from twilio.rest import Client
 
-            self._client = Client(cfg.twilio_account_sid, cfg.twilio_auth_token)
+            # A timeout so a dead internet link can't hang a text or call forever.
+            self._client = Client(cfg.twilio_account_sid, cfg.twilio_auth_token,
+                                  http_client=TwilioHttpClient(timeout=TWILIO_TIMEOUT_SEC))
 
     # Public link for a file under data_dir, or None if links are not configured.
     def link_for(self, path: Path | None) -> str | None:
@@ -79,8 +84,11 @@ class Notifier:
         return media_url(self.cfg.public_base_url, self.cfg.media_signing_secret, rel,
                          self.cfg.media_link_hours)
 
-    def text(self, body: str, picture: Path | None = None, numbers: list[str] | None = None) -> int:
-        """Send to every alert number. Returns how many sends succeeded."""
+    def text(self, body: str, picture: Path | None = None, numbers: list[str] | None = None,
+             accepted: list[str] | None = None) -> int:
+        """Send to every alert number (or just numbers). Returns how many Twilio
+        accepted (queued); that is not yet delivered. If accepted is a list, the
+        numbers Twilio accepted are appended to it."""
         numbers = numbers if numbers is not None else self.cfg.alert_numbers
         link = self.link_for(picture)
         ok = 0
@@ -89,6 +97,8 @@ class Notifier:
             if self._client is None:
                 log.info("DRY RUN text to %s: %s%s", number, body, f" [picture {link or picture}]" if picture else "")
                 ok += 1
+                if accepted is not None:
+                    accepted.append(number)
                 continue
             try:
                 kwargs = {"to": number, "from_": self.cfg.twilio_from_number, "body": body}
@@ -97,6 +107,8 @@ class Notifier:
                 msg = self._client.messages.create(**kwargs)
                 log.info("Text to %s queued: %s", number, msg.sid)
                 ok += 1
+                if accepted is not None:
+                    accepted.append(number)
             except Exception as err:  # keep going so other numbers still get it
                 log.exception("Text to %s failed", number)
                 last_err = err

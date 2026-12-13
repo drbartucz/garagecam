@@ -15,7 +15,10 @@ import threading
 import time
 from pathlib import Path
 
-import numpy as np
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # numpy is imported where it's used, so tests run without it
+    import numpy as np
 
 log = logging.getLogger(__name__)
 
@@ -170,6 +173,8 @@ class SimCamera(Camera):
         self.force_motion_until = 0.0  # set by tests or the web page in simulate mode
 
     def _frame(self) -> np.ndarray:
+        import numpy as np
+
         w, h = LORES
         img = np.full((h, w), 60, dtype=np.uint8)
         img += (np.random.default_rng().integers(0, 4, (h, w))).astype(np.uint8)
@@ -243,6 +248,8 @@ class MotionDetector:
         self.last_changed_pct = 0.0
 
     def update(self, gray: np.ndarray) -> bool:
+        import numpy as np
+
         small = gray[::4, ::4].astype(np.int16)
         prev, self._prev = self._prev, small
         if prev is None or prev.shape != small.shape:

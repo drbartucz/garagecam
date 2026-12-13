@@ -35,3 +35,19 @@ def test_simulate_needs_nothing():
 def test_public_url_needs_secret():
     with pytest.raises(ConfigError):
         Config.from_env({**BASE, "PUBLIC_BASE_URL": "https://garagecam.bartucz.com"})
+
+
+@pytest.mark.parametrize("key,value", [
+    ("DAILY_CHECK_TIME", "25:00"), ("DAILY_CHECK_TIME", "12:60"), ("DAILY_CHECK_TIME", "noon"),
+    ("TEMP_POLL_SEC", "0"), ("SIREN_MAX_SEC", "nan"), ("SIREN_MAX_SEC", "inf"), ("SIREN_MAX_SEC", "-5"),
+    ("HEALTHCHECK_INTERVAL_SEC", "0"), ("CALL_REPEAT_MIN", "0"), ("CALL_MAX_ROUNDS", "0"),
+    ("TIMEZONE", "America/Chicgo"),
+])
+def test_bad_settings_rejected(key, value):
+    with pytest.raises(ConfigError, match=key):
+        Config.from_env({**BASE, key: value})
+
+
+def test_edge_times_ok():
+    assert Config.from_env({**BASE, "DAILY_CHECK_TIME": "23:59"}).daily_check_time == "23:59"
+    assert Config.from_env({**BASE, "DAILY_CHECK_TIME": "0:00"}).daily_check_time == "0:00"
