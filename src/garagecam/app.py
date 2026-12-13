@@ -16,7 +16,7 @@ from . import sysinfo
 from .alarm import AlarmManager
 from .camera import Camera, MotionDetector, NoCamera, make_camera
 from .config import Config
-from .gpio import PIR, Siren
+from .gpio import PIR, POWER_POLL_SEC, Siren, SirenPower, SupplyPower
 from .health import Health, explain
 from .notify import Notifier
 from .storage import Storage
@@ -70,6 +70,10 @@ class GarageCam:
             h.add("pir", "Motion sensor (PIR)")
         if cfg.siren_enabled:
             h.add("siren", "Siren relay")
+            if cfg.siren_feedback_gpio is not None:
+                h.add("siren_power", "Siren power (feedback wire)")
+            if cfg.siren_supply_gpio is not None:
+                h.add("siren_supply", "Siren 12 V adapter")
         h.add("storage", "Storage")
         h.add("texts", "Twilio texts")
         if cfg.smtp_host and cfg.alert_emails:
@@ -85,6 +89,16 @@ class GarageCam:
         self.siren = Siren(cfg.siren_enabled, cfg.siren_gpio, cfg.siren_active_high, cfg.siren_max_sec, cfg.simulate)
         self.siren.on_result = self._siren_result
         self._open_siren()
+        self.siren_power: SirenPower | None = None
+        if cfg.siren_enabled and cfg.siren_feedback_gpio is not None:
+            self.siren_power = SirenPower(self.siren, cfg.siren_feedback_gpio, cfg.siren_feedback_active_high,
+                                          cfg.siren_feedback_sec, cfg.simulate)
+            self._open_siren_power()
+        self.siren_supply: SupplyPower | None = None
+        if cfg.siren_enabled and cfg.siren_supply_gpio is not None:
+            self.siren_supply = SupplyPower(cfg.siren_supply_gpio, cfg.siren_feedback_active_high,
+                                            cfg.siren_feedback_sec, cfg.simulate)
+            self._open_siren_supply()
         self.alarm = AlarmManager(cfg, self.notifier, self.siren, self.storage.log_event)
         self.sensor = None
         self._open_sensor()
@@ -165,6 +179,41 @@ class GarageCam:
         except Exception as err:
             self.health.fail("siren", explain(err))
 
+    def _open_siren_power(self) -> None:
+        try:
+            self.siren_power.open()
+        except Exception as err:
+            self.health.fail("siren_power", f"feedback pin GPIO{self.cfg.siren_feedback_gpio} "
+                                            f"couldn't be opened ({explain(err)})")
+        # Marked working once the wire agrees with the siren, in _siren_power_loop.
+
+    def _open_siren_supply(self) -> None:
+        try:
+            self.siren_supply.open()
+        except Exception as err:
+            self.health.fail("siren_supply", f"pin GPIO{self.cfg.siren_supply_gpio} "
+                                             f"couldn't be opened ({explain(err)})")
+
+    def _siren_power_loop(self) -> None:
+        """Read the siren and 12 V adapter feedback wires; report what they show."""
+        watched = [(part, mon) for part, mon in (("siren_power", self.siren_power),
+                                                  ("siren_supply", self.siren_supply)) if mon is not None]
+        while not self._stop.is_set():
+            for part, mon in watched:
+                try:
+                    result = mon.check(time.monotonic())
+                    if result is None:
+                        continue
+                    ok, reason = result
+                    if ok:
+                        self.health.ok(part)
+                    else:
+                        self.health.fail(part, reason)
+                        self.storage.log_event(part, problem=reason)
+                except Exception:
+                    log.exception("Reading the %s feedback wire failed", part)
+            self._stop.wait(POWER_POLL_SEC)
+
     def _storage_wrote(self, err) -> None:
         if err is None:
             if self.cfg.data_dir == FALLBACK_DATA_DIR:
@@ -202,6 +251,10 @@ class GarageCam:
             self._open_pir()
         if self.cfg.siren_enabled and not self.siren.working:
             self._open_siren()
+        if self.siren_power is not None and not self.siren_power.working:
+            self._open_siren_power()
+        if self.siren_supply is not None and not self.siren_supply.working:
+            self._open_siren_supply()
         if not self.health.is_ok("camera") and now >= self._next_camera_retry:
             self._next_camera_retry = now + CAMERA_RETRY_SEC
             log.info("Trying to reopen the camera")
@@ -234,6 +287,8 @@ class GarageCam:
         for target, name in ((self._temp_loop, "temperature"), (self._motion_loop, "motion"),
                              (self._schedule_loop, "schedule"), (self._heartbeat_loop, "heartbeat")):
             threading.Thread(target=target, name=name, daemon=True).start()
+        if self.siren_power is not None or self.siren_supply is not None:
+            threading.Thread(target=self._siren_power_loop, name="siren-power", daemon=True).start()
         self.storage.log_event("started", problems=[p.label for p in self.health.problems()])
         if self.health.all_ok:
             log.info("garagecam running, all parts working")
@@ -246,6 +301,9 @@ class GarageCam:
         self.siren.off()
         self.camera.stop()
         self.siren.close()
+        for mon in (self.siren_power, self.siren_supply):
+            if mon is not None:
+                mon.close()
         if self.pir:
             self.pir.close()
 

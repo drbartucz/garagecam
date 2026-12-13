@@ -14,7 +14,7 @@ from pathlib import Path
 
 from .camera import make_camera
 from .config import Config
-from .gpio import PIR, Siren
+from .gpio import PIR, Siren, SirenPower, SupplyPower
 from .health import explain
 from .mailer import Mailer
 from .notify import Notifier
@@ -65,6 +65,41 @@ def _siren(cfg: Config) -> str:
     return f"GPIO{cfg.siren_gpio} opened (siren not sounded)"
 
 
+def _siren_power(cfg: Config) -> str:
+    """Reads the feedback wire with the relay off. It can only catch a relay stuck ON
+    here: a wire that is fine and a loose one both read "no power" while the siren is
+    off. The Test siren button on the web page checks the whole path."""
+    siren = Siren(True, cfg.siren_gpio, cfg.siren_active_high, cfg.siren_max_sec, cfg.simulate)
+    power = SirenPower(siren, cfg.siren_feedback_gpio, cfg.siren_feedback_active_high,
+                       cfg.siren_feedback_sec, cfg.simulate)
+    siren.open()  # holds the relay off while reading
+    try:
+        power.open()
+        time.sleep(0.2)
+        powered = power.powered
+    finally:
+        power.close()
+        siren.close()
+    if powered:
+        raise RuntimeError(f"GPIO{cfg.siren_feedback_gpio} shows 12 V at the siren while the relay is off: "
+                           "the relay may be stuck ON, or the feedback wire is on the wrong side of the relay")
+    return (f"GPIO{cfg.siren_feedback_gpio} shows no power with the relay off, as it should. "
+            "Press Test siren on the web page to check the wire with the siren on")
+
+
+def _siren_supply(cfg: Config) -> str:
+    supply = SupplyPower(cfg.siren_supply_gpio, cfg.siren_feedback_active_high, cfg.siren_feedback_sec, cfg.simulate)
+    supply.open()
+    try:
+        time.sleep(0.2)
+        powered = supply.powered
+    finally:
+        supply.close()
+    if not powered:
+        raise RuntimeError(f"GPIO{cfg.siren_supply_gpio}: {SupplyPower.REASON} (or the wire to GPIO{cfg.siren_supply_gpio} is loose)")
+    return f"GPIO{cfg.siren_supply_gpio} shows 12 V from the adapter"
+
+
 def _twilio(cfg: Config) -> str:
     if cfg.dry_run:
         return "DRY_RUN is on: texts are only logged, credentials not checked"
@@ -89,6 +124,10 @@ def check_parts(cfg: Config, out=print) -> int:
         checks.append(("Motion sensor (PIR)", "pir", _pir))
     if cfg.siren_enabled:
         checks.append(("Siren relay", "siren", _siren))
+        if cfg.siren_feedback_gpio is not None:
+            checks.append(("Siren power (feedback wire)", "siren_power", _siren_power))
+        if cfg.siren_supply_gpio is not None:
+            checks.append(("Siren 12 V adapter", "siren_supply", _siren_supply))
     checks.append(("Twilio", "twilio", _twilio))
     if Mailer(cfg).enabled:
         checks.append(("Email", "email", _email))

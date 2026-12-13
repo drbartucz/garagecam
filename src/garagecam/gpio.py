@@ -184,6 +184,151 @@ class Siren:
         return True
 
 
+POWER_POLL_SEC = 0.2  # how often the siren feedback wire is read
+
+NO_POWER = "no_power"
+STUCK_ON = "stuck_on"
+POWER_REASONS = {
+    NO_POWER: ("the siren was switched ON but got no 12 V power. Check that the 12 V adapter "
+               "is plugged in, and the wires from the adapter through the relay to the siren"),
+    STUCK_ON: ("the siren has 12 V power while it should be off, so the relay may be stuck ON "
+               "and the siren sounding. Unplug the 12 V adapter to silence it"),
+}
+
+
+class SirenPower:
+    """Feedback wire from the siren's + terminal (after the relay) to a GPIO input,
+    so the Pi can see whether the siren really has 12 V, not just that it set the
+    relay pin.
+
+    check() compares the wire with what the siren should be doing. A mismatch has
+    to last settle_sec before it counts (the relay takes a few ms to switch):
+    ON with no power means the relay didn't close or the 12 V is missing; OFF with
+    power means a stuck relay. While the siren is off and silent the wire reads the
+    same whether all is well, the 12 V adapter is unplugged, or the wire is loose,
+    so a "no power" fault clears only once the siren gets power on a later ON (for
+    example the web page's Test siren button)."""
+
+    def __init__(self, siren, pin: int, active_high: bool, settle_sec: float, simulate: bool):
+        self.siren = siren
+        self.settle_sec = settle_sec
+        self._pin, self._active_high, self._simulate = pin, active_high, simulate
+        self._dev = None
+        self._seen: str | None = None  # what the last reading showed: ok, NO_POWER or STUCK_ON
+        self._seen_since = 0.0
+        self.fault: str | None = None  # NO_POWER or STUCK_ON once reported
+        self._reported = False  # has check() returned a result yet
+
+    @property
+    def working(self) -> bool:
+        return self._simulate or self._dev is not None
+
+    def open(self) -> None:
+        """Claim the feedback pin. Raises if it can't; call again to retry."""
+        if self._simulate or self._dev is not None:
+            return
+        from gpiozero import DigitalInputDevice
+
+        # Resistor divider: high = powered, weak pull-down so a loose wire reads
+        # "no power". Optocoupler pulling the pin to ground: low = powered, pull-up.
+        self._dev = DigitalInputDevice(self._pin, pull_up=not self._active_high)
+
+    def close(self) -> None:
+        if self._dev is not None:
+            try:
+                self._dev.close()
+            except Exception:
+                pass
+            self._dev = None
+
+    @property
+    def powered(self) -> bool | None:
+        """True if the siren has 12 V now; None if the pin isn't open."""
+        if self._simulate:
+            return self.siren.state == "on"
+        if self._dev is None:
+            return None
+        return bool(self._dev.value)
+
+    def check(self, now: float) -> tuple[bool, str] | None:
+        """Call every POWER_POLL_SEC with time.monotonic(). Returns (ok, reason) when
+        the verdict changes (and the first time it settles), otherwise None."""
+        powered, state = self.powered, self.siren.state
+        if powered is None or state == "uncertain":
+            seen = None  # no reading, or the relay refused OFF and is being retried
+        elif state == "on":
+            seen = "ok" if powered else NO_POWER
+        else:
+            seen = STUCK_ON if powered else "ok"
+            if seen == "ok" and self.fault == NO_POWER:
+                seen = None  # silent while off proves nothing about the 12 V
+        if seen != self._seen:
+            self._seen, self._seen_since = seen, now
+            return None
+        if seen is None or now - self._seen_since < self.settle_sec:
+            return None
+        fault = None if seen == "ok" else seen
+        if self._reported and fault == self.fault:
+            return None
+        self.fault, self._reported = fault, True
+        return (fault is None, POWER_REASONS.get(fault, ""))
+
+
+class SupplyPower:
+    """Feedback wire from the 12 V adapter's + (before the relay) to a GPIO input,
+    so an unplugged or dead adapter is noticed right away, not only when the siren
+    is needed. check() returns (ok, reason) when the reading has changed and held
+    for settle_sec (and the first time it settles), otherwise None."""
+
+    REASON = ("no 12 V from the siren's power adapter, so the siren can't sound. "
+              "Check that the 12 V adapter is plugged in and its outlet has power")
+
+    def __init__(self, pin: int, active_high: bool, settle_sec: float, simulate: bool):
+        self.settle_sec = settle_sec
+        self._pin, self._active_high, self._simulate = pin, active_high, simulate
+        self._dev = None
+        self._seen: bool | None = None
+        self._seen_since = 0.0
+        self.ok: bool | None = None  # last reported: True powered, False missing
+
+    @property
+    def working(self) -> bool:
+        return self._simulate or self._dev is not None
+
+    def open(self) -> None:
+        if self._simulate or self._dev is not None:
+            return
+        from gpiozero import DigitalInputDevice
+
+        self._dev = DigitalInputDevice(self._pin, pull_up=not self._active_high)
+
+    def close(self) -> None:
+        if self._dev is not None:
+            try:
+                self._dev.close()
+            except Exception:
+                pass
+            self._dev = None
+
+    @property
+    def powered(self) -> bool | None:
+        if self._simulate:
+            return True
+        if self._dev is None:
+            return None
+        return bool(self._dev.value)
+
+    def check(self, now: float) -> tuple[bool, str] | None:
+        seen = self.powered
+        if seen != self._seen:
+            self._seen, self._seen_since = seen, now
+            return None
+        if seen is None or now - self._seen_since < self.settle_sec or seen == self.ok:
+            return None
+        self.ok = seen
+        return (seen, "" if seen else self.REASON)
+
+
 class PIR:
     """Passive infrared motion sensor. last_motion is the time it last fired."""
 

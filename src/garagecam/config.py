@@ -134,6 +134,10 @@ class Config:
     siren_gpio: int = 27
     siren_active_high: bool = True
     siren_max_sec: float = 300.0
+    siren_feedback_gpio: int | None = None  # blank = no feedback wire from the siren
+    siren_feedback_active_high: bool = True  # true for a resistor divider, false for an optocoupler
+    siren_feedback_sec: float = 1.0  # how long a mismatch must last before it counts
+    siren_supply_gpio: int | None = None  # blank = no wire from the 12 V adapter (before the relay)
     calls_enabled: bool = True
     call_repeat_min: float = 3.0
     call_max_rounds: int = 20
@@ -210,6 +214,10 @@ class Config:
             siren_gpio=_int(g("SIREN_GPIO"), 27),
             siren_active_high=_bool(g("SIREN_ACTIVE_HIGH"), True),
             siren_max_sec=_float(g("SIREN_MAX_SEC"), 300.0),
+            siren_feedback_gpio=_int(g("SIREN_FEEDBACK_GPIO"), None),
+            siren_feedback_active_high=_bool(g("SIREN_FEEDBACK_ACTIVE_HIGH"), True),
+            siren_feedback_sec=_float(g("SIREN_FEEDBACK_SEC"), 1.0),
+            siren_supply_gpio=_int(g("SIREN_SUPPLY_GPIO"), None),
             calls_enabled=_bool(g("CALLS_ENABLED"), True),
             call_repeat_min=_float(g("CALL_REPEAT_MIN"), 3.0),
             call_max_rounds=_int(g("CALL_MAX_ROUNDS"), 20),
@@ -265,7 +273,7 @@ class Config:
         # or inf value would spin a loop, never fire, or never stop.
         for name in ("temp_poll_sec", "rise_window_sec", "rise_rate_f_per_min", "siren_max_sec",
                      "call_repeat_min", "healthcheck_interval_sec", "clip_post_sec", "clip_max_sec",
-                     "media_link_hours"):
+                     "media_link_hours", "siren_feedback_sec"):
             value = getattr(self, name)
             if not (isinstance(value, (int, float)) and math.isfinite(value) and value > 0):
                 problems.append(f"{name.upper()} must be a number above 0 (got {value})")
@@ -278,5 +286,20 @@ class Config:
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
                 problems.append(f"{name.upper()} must be a number 0 or above (got {value})")
+        if self.siren_enabled:
+            used = {self.siren_gpio: "SIREN_GPIO"}
+            if self.motion_source != "camera":
+                used[self.pir_gpio] = "PIR_GPIO"
+            for name in ("siren_feedback_gpio", "siren_supply_gpio"):
+                pin = getattr(self, name)
+                if pin is None:
+                    continue
+                if pin in used:
+                    problems.append(f"{name.upper()} can't be the same pin as {used[pin]}")
+                elif pin in (2, 3):
+                    problems.append(f"{name.upper()} can't be GPIO2 or GPIO3: the temperature sensor uses them")
+                elif not 0 <= pin <= 27:
+                    problems.append(f"{name.upper()} must be a GPIO number from 0 to 27, e.g. 22")
+                used[pin] = name.upper()
         if problems:
             raise ConfigError("; ".join(problems))

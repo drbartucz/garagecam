@@ -51,6 +51,32 @@ Temperature sensor (I2C)          PIR sensor                Siren relay module
 - The HC-SR501 output is 3.3 V, so it connects straight to the Pi.
 - The IR illuminator runs on its own 12 V supply and turns itself on in the dark.
 
+### Siren feedback wires (optional, recommended)
+
+The Pi only switches the relay's input pin, so on its own it can't tell whether the siren really gets power. Two resistor dividers let it read the 12 V side safely: each one turns 12 V into about 2.8 V on a GPIO pin.
+
+```
+12 V adapter +  ──┬──────────── relay COM                relay NO ──┬──────── siren red (+)
+                  │                                                  │
+                10 kΩ                                              10 kΩ
+                  ├──── pin 16 (GPIO23) "supply"                     ├──── pin 15 (GPIO22) "siren"
+                3.3 kΩ                                             3.3 kΩ
+                  │                                                  │
+12 V adapter − ───┴───────── pin 20 (GND) ───────────────────────────┴──────── siren black (−)
+```
+
+- The 12 V adapter's minus must be tied to a Pi ground pin (pin 20), or the Pi reads nothing.
+- Put the 10 kΩ on the 12 V side and the 3.3 kΩ on the ground side. Swapped, the pin would get about 9 V and could be damaged. If you have a multimeter, check each middle point reads 2.7 to 3.1 V with the siren on before connecting it to the Pi.
+- 22 kΩ over 6.8 kΩ works too. Keep the pin under 3.3 V even if the adapter runs at 13 V.
+- Then set `SIREN_FEEDBACK_GPIO=22` and `SIREN_SUPPLY_GPIO=23` in `.env` and restart.
+
+What it reports, as a part-health text (once when it fails, once when it's fixed):
+
+- **Siren power (feedback wire):** the siren was switched ON but got no 12 V (relay didn't close, adapter unplugged, or a loose wire), or the siren has power while it should be off (relay stuck ON: unplug the adapter to silence it). A "no power" fault clears the next time the siren gets power, for example from the **Test siren** button.
+- **Siren 12 V adapter:** the adapter is unplugged or dead, noticed within a second or two at any time.
+
+`--check-config` reads both wires with the relay off: it catches a stuck relay and a missing adapter. Only **Test siren** on the web page proves the siren wire itself, since a loose siren wire and a silent siren read the same. After pressing it, reload the page: the part list shows whether the siren got power.
+
 ## Setup
 
 ### 1. Raspberry Pi
