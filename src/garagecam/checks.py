@@ -1,5 +1,5 @@
 """Command line checks: --check-config tries each part once, --test-text sends a
-text (and the backup email, when email is set up).
+test text only, --test-email sends a test email only.
 
 Neither one needs the whole app, so a missing sensor or a pin held by the running
 service shows up as one FAIL line instead of a traceback.
@@ -151,9 +151,8 @@ def check_parts(cfg: Config, out=print) -> int:
     return 1 if failed else 0
 
 
-def send_test_text(cfg: Config, out=print) -> int:
-    """Send one test text, with a picture if the camera can take one."""
-    notifier = Notifier(cfg, cfg.data_dir)
+def _test_picture(cfg: Config, out) -> tuple[Path | None, str]:
+    """A fresh picture for a test message, or (None, note) if the camera can't."""
     picture, note = None, ""
     try:
         storage = Storage(cfg.data_dir, cfg.retention_days, cfg.min_free_gb)
@@ -168,10 +167,29 @@ def send_test_text(cfg: Config, out=print) -> int:
         reason = explain(err, "camera")
         note = f" (No picture: {reason}.)"
         out(f"No picture: {reason}")
+    return picture, note
+
+
+def send_test_text(cfg: Config, out=print) -> int:
+    """Send one test text (no email), with a picture if the camera can take one."""
+    notifier = Notifier(cfg, cfg.data_dir)
+    picture, note = _test_picture(cfg, out)
     queued: list[str] = []
+    notifier.text("Garage cam test text." + note, picture, accepted=queued, email=False)
+    return _queued_report(queued, cfg.alert_numbers, out)
+
+
+def send_test_email(cfg: Config, out=print) -> int:
+    """Send one test email (no text), with the picture attached if the camera can take one."""
+    notifier = Notifier(cfg, cfg.data_dir)
+    if not notifier.mailer.enabled:
+        out("Email is off: set SMTP_HOST and ALERT_EMAILS in .env.")
+        return 1
+    picture, note = _test_picture(cfg, out)
     emailed = _watch_email(notifier)
-    notifier.text("Garage cam test text." + note, picture, accepted=queued)
-    return _queued_report(queued, cfg.alert_numbers, out) | _email_report(notifier, emailed, out)
+    link = notifier.link_for(picture)
+    notifier.email("Garage cam test email." + note, picture, [("Picture", link)] if link else None)
+    return _email_report(notifier, emailed, out)
 
 
 # --------------------------------------------------------------------------- readings
@@ -342,8 +360,7 @@ def send_daily_check(cfg: Config, out=print) -> int:
                 gc.health.fail("temp", explain(err))
         text = gc.daily_text(gc.status())
         picture = gc.snapshot("daily")
-        queued: list[str] = []
-        gc.notifier.text(text, picture, accepted=queued)
+        queued = gc.deliver_daily(text, picture, list(cfg.alert_numbers))
         out(text)
         return _queued_report(queued, cfg.alert_numbers, out)
     finally:

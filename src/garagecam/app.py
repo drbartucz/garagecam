@@ -543,7 +543,7 @@ class GarageCam:
             return
         d["tries"] += 1
         d["next_try"] = time.time() + DAILY_RETRY_MIN * 60
-        queued = self.send_daily_check(missing, email=d["tries"] == 1)
+        queued = self.send_daily_check(missing, email_on_fail=d["tries"] == 1)
         d["queued"].extend(queued)
         still = [n for n in missing if n not in queued]
         if still and d["tries"] > DAILY_RETRIES:
@@ -626,15 +626,29 @@ class GarageCam:
             parts.append("ALARM ACTIVE.")
         return " ".join(parts)
 
-    def send_daily_check(self, numbers: list[str] | None = None, email: bool = True) -> list[str]:
-        """Send the daily check to numbers (default: every alert number), and email
-        it unless email is False (a retry for numbers Twilio refused). Returns
+    def deliver_daily(self, body: str, picture, numbers: list[str], email_on_fail: bool = True) -> list[str]:
+        """Text the daily check; email it only if Twilio didn't take it for some
+        number (John's choice: no daily email when the texts go out). Retries pass
+        email_on_fail=False so the email isn't sent again. Returns the queued numbers."""
+        queued: list[str] = []
+        try:
+            self.notifier.text(body, picture, numbers=numbers, accepted=queued, email=False)
+        finally:
+            missed = [n for n in numbers if n not in queued]
+            if email_on_fail and missed:
+                link = self.notifier.link_for(picture)
+                self.notifier.email(f"{body} (Emailed because the text was not accepted for "
+                                    f"{len(missed)} of {len(numbers)} number(s).)",
+                                    picture, [("Picture", link)] if link else None)
+        return queued
+
+    def send_daily_check(self, numbers: list[str] | None = None, email_on_fail: bool = True) -> list[str]:
+        """Send the daily check to numbers (default: every alert number). Returns
         the numbers Twilio accepted (queued; delivery isn't confirmed yet)."""
         numbers = list(self.cfg.alert_numbers if numbers is None else numbers)
         s = self.status()
         picture = self.snapshot("daily")
-        queued: list[str] = []
-        self.notifier.text(self.daily_text(s), picture, numbers=numbers, accepted=queued, email=email)
+        queued = self.deliver_daily(self.daily_text(s), picture, numbers, email_on_fail)
         self.storage.log_event("daily_check", queued=queued, tried=numbers,
                                **{k: s[k] for k in ("temp_f", "motion_events_24h")})
         return queued

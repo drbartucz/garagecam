@@ -5,8 +5,8 @@ Monitor the temperature and camera in a detached garage with a Raspberry Pi 4B.
 - **Fire and heat alarm.** Above **150°F**, or a rise of **15°F per minute or faster**, it texts everyone a picture, sounds a siren in the garage, and **phones everyone every 3 minutes until someone presses 1**. You can also silence it by replying `OK` to the text or from the web page.
 - **Motion.** Motion texts a picture (at most one text every 10 minutes) and saves a video clip that starts 5 seconds before the motion.
 - **Remote siren.** If a motion picture shows someone who shouldn't be there, reply `SIREN` to any garage text, or press **Sound siren** on the live view page. Reply `OFF` (or press **Stop siren**) to silence it; it shuts off by itself 5 minutes after it started (`SIREN_MAX_SEC`); more SIREN replies don't make it run longer, and the 3-second **Test siren** button does nothing while the siren is sounding. Everyone on the alert list gets a text saying who turned it on or off.
-- **Email backup.** Every text is also emailed (picture attached) through any SMTP account, Proton Mail by default. A motion alert gets a second email with the video clip link once the clip has finished recording. Email is a status like the other parts: if the mail server stops taking emails you get a text.
-- **Daily check.** At **12:00 noon Central** every day you get a text with a picture, the temperature, the 24-hour low and high, motion count, disk space, WiFi signal and Pi health. If Twilio doesn't accept it for a number, it tries that number again up to 3 times, 10 minutes apart; numbers that already got it aren't texted twice.
+- **Email backup.** Every text except the daily check is also emailed (picture attached) through any SMTP account, Proton Mail by default. A motion alert gets a second email with the video clip link once the clip has finished recording. Email is a status like the other parts: if the mail server stops taking emails you get a text.
+- **Daily check.** At **12:00 noon Central** every day you get a text with a picture, the temperature, the 24-hour low and high, motion count, disk space, WiFi signal and Pi health. If Twilio doesn't accept it for a number, it tries that number again up to 3 times, 10 minutes apart; numbers that already got it aren't texted twice. It is emailed only if Twilio doesn't accept the first try for some number.
 - **Offline alert.** The Pi checks in with [Healthchecks.io](https://healthchecks.io) every 5 minutes. If power or WiFi goes out, Healthchecks.io alerts you, because the Pi can't.
 - **Live view.** A live camera page at `https://garagecam.bartucz.com`, behind a Cloudflare login, through a Cloudflare Tunnel. No router ports are opened.
 - **30 days** of clips, pictures, temperature logs and events are kept on the Pi's USB boot drive, in `~/garagecam-data`.
@@ -95,7 +95,7 @@ What it reports, as a part-health text (once when it fails, once when it's fixed
 
 1. Proton Mail (paid plan, custom domain): in Proton open **Settings > All settings > IMAP/SMTP > SMTP tokens**, press **Generate token**, name it `garagecam`, and pick the sending address (for example `garagecam@bartucz.com`). Copy the token: it is shown once.
 2. In `.env` set `SMTP_HOST=smtp.protonmail.ch`, `SMTP_PORT=587`, `SMTP_USER=` that address, `SMTP_PASSWORD=` the token, and `ALERT_EMAILS=` who gets the emails (comma separated). Other providers work the same way with their own server and port (465 means SSL).
-3. `--check-config` signs in to the mail server without sending; `--test-text` sends the test text and the test email.
+3. `--check-config` signs in to the mail server without sending; `--test-email` sends only a test email (picture attached), and `--test-text` only a test text.
 
 ### 3. Twilio
 
@@ -115,7 +115,8 @@ Run these from the garagecam folder on the Pi:
 | `.venv/bin/python -m garagecam --check-config` | Checks `.env` and tries each part, printing OK or FAIL with the reason. Stop the service first. |
 | `.venv/bin/python -m garagecam --read-sensors` | Prints the temperature, humidity and PIR state, and saves a camera picture. Add `--watch` for a new line every 2 seconds until Ctrl+C. Stop the service first. |
 | `.venv/bin/python -m garagecam --text "Hello"` | Texts exactly that message, with no picture, to `ALERT_PHONE_NUMBERS`. |
-| `.venv/bin/python -m garagecam --test-text` | Sends a test text with a picture. |
+| `.venv/bin/python -m garagecam --test-text` | Sends a test text with a picture (no email). |
+| `.venv/bin/python -m garagecam --test-email` | Sends a test email with the picture attached (no text). |
 | `.venv/bin/python -m garagecam --daily-check` | Sends the daily check now. If the service is running it sends its own, with the 24 h range and a picture. Otherwise the check is built from one fresh reading and the saved logs. |
 
 ### 4. Cloudflare Tunnel and login

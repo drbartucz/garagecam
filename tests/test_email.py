@@ -228,14 +228,66 @@ def test_clip_email_skipped_without_file(tmp_path, monkeypatch):
     assert emails == []
 
 
-def test_daily_retry_is_not_emailed_again(tmp_path, monkeypatch):
-    gc = make_gc(tmp_path)
-    calls = []
-    monkeypatch.setattr(gc.notifier, "text", lambda *a, **k: calls.append(k.get("email")))
+def daily_fakes(gc, monkeypatch, accept):
+    texts, emails = [], []
+
+    def text(body, picture=None, numbers=None, accepted=None, email=True):
+        texts.append(email)
+        if accept and accepted is not None:
+            accepted.extend(numbers)
+    monkeypatch.setattr(gc.notifier, "text", text)
+    monkeypatch.setattr(gc.notifier, "email", lambda body, picture=None, links=None: emails.append(body))
     monkeypatch.setattr(gc, "snapshot", lambda kind: None)
-    gc.send_daily_check()
-    gc.send_daily_check(["+16125551111"], email=False)
-    assert calls == [True, False]
+    return texts, emails
+
+
+def test_daily_not_emailed_when_text_accepted(tmp_path, monkeypatch):
+    gc = make_gc(tmp_path)
+    texts, emails = daily_fakes(gc, monkeypatch, accept=True)
+    assert gc.send_daily_check() == ["+16125551111"]
+    assert texts == [False] and emails == []
+
+
+def test_daily_emailed_once_when_text_refused(tmp_path, monkeypatch):
+    gc = make_gc(tmp_path)
+    texts, emails = daily_fakes(gc, monkeypatch, accept=False)
+    assert gc.send_daily_check() == []
+    assert len(emails) == 1 and "Garage daily check" in emails[0] and "not accepted for 1 of 1" in emails[0]
+    gc.send_daily_check(["+16125551111"], email_on_fail=False)  # a retry
+    assert len(emails) == 1 and texts == [False, False]
+
+
+def test_test_text_sends_no_email(tmp_path, monkeypatch):
+    from garagecam import checks
+    cfg = sim_cfg(tmp_path)
+    monkeypatch.setattr(checks, "_test_picture", lambda cfg, out: (None, ""))
+    sent = []
+    monkeypatch.setattr(Mailer, "send", lambda self, *a, **k: sent.append(a) or True)
+    lines = []
+    assert checks.send_test_text(cfg, out=lines.append) == 0
+    assert sent == [] and not any("Email" in line for line in lines)
+
+
+def test_test_email_sends_no_text(tmp_path, monkeypatch):
+    from garagecam import checks
+    cfg = sim_cfg(tmp_path)
+    pic = tmp_path / "snapshots" / "d" / "t.jpg"
+    pic.parent.mkdir(parents=True)
+    pic.write_bytes(b"x")
+    monkeypatch.setattr(checks, "_test_picture", lambda cfg, out: (pic, ""))
+    texts = []
+    monkeypatch.setattr(Notifier, "_send_texts", lambda self, *a: texts.append(a) or 1)
+    lines = []
+    assert checks.send_test_email(cfg, out=lines.append) == 0
+    assert texts == [] and lines == ["Email sent to a@example.com, b@example.com."]
+
+
+def test_test_email_when_email_off(tmp_path):
+    from garagecam import checks
+    cfg = Config.from_env({"SIMULATE": "true", "DATA_DIR": str(tmp_path)})
+    lines = []
+    assert checks.send_test_email(cfg, out=lines.append) == 1
+    assert "Email is off" in lines[0]
 
 
 def test_signed_clip_link_served(tmp_path):

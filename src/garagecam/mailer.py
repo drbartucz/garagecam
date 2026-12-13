@@ -1,6 +1,7 @@
 """Email backup for alerts, over SMTP.
 
-Every text the garage cam sends is also emailed (John's choice, 2026-12-13), so a
+Every text the garage cam sends is also emailed (John's choice, 2026-12-13; the
+daily check only when its text isn't accepted), so a
 Twilio outage or a dropped text still leaves a copy in the inbox. The picture is
 attached when it is small enough, and any links (picture, clip, live view) go in
 the body. Credentials live only in .env.

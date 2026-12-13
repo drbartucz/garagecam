@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 from werkzeug.serving import make_server
 
 from .app import GarageCam
-from .checks import check_parts, read_sensors, send_daily_check, send_plain_text, send_test_text
+from .checks import check_parts, read_sensors, send_daily_check, send_plain_text, send_test_email, send_test_text
 from .config import Config, ConfigError
 from .web import create_app
 
@@ -23,7 +23,9 @@ def main() -> int:
     parser.add_argument("--env", default=os.environ.get("GARAGECAM_ENV_FILE", ".env"), help="settings file")
     parser.add_argument("--check-config", action="store_true",
                         help="validate settings, try each part (sensor, camera, PIR, siren relay, storage, Twilio) and exit")
-    parser.add_argument("--test-text", action="store_true", help="send one test text with a picture and exit")
+    parser.add_argument("--test-text", action="store_true", help="send one test text with a picture (no email) and exit")
+    parser.add_argument("--test-email", action="store_true",
+                        help="send one test email with the picture attached (no text) to ALERT_EMAILS and exit")
     parser.add_argument("--read-sensors", action="store_true",
                         help="print a reading from the temperature sensor and PIR, save a camera picture, and exit")
     parser.add_argument("--watch", action="store_true",
@@ -48,6 +50,8 @@ def main() -> int:
         return check_parts(cfg)
     if args.test_text:
         return send_test_text(cfg)
+    if args.test_email:
+        return send_test_email(cfg)
     if args.read_sensors:
         return read_sensors(cfg, watch=args.watch)
     if args.text is not None:
