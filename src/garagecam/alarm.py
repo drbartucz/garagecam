@@ -106,6 +106,9 @@ class AlarmManager:
         """Turn the siren on by hand. Runs until silenced or SIREN_MAX_SEC passes."""
         if not self.siren.enabled:
             return False
+        if not getattr(self.siren, "working", True):
+            self.notifier.text(f"{by} asked for the garage siren, but the siren relay is not working.")
+            return False
         self.siren.on()
         self.events_log("siren_remote", by=by)
         minutes = round(self.siren.max_sec / 60, 1)

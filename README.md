@@ -68,14 +68,14 @@ Temperature sensor (I2C)          PIR sensor                Siren relay module
    git clone https://github.com/drbartucz/garagecam.git && cd garagecam
    bash scripts/install.sh
    ```
-4. Check the hardware: `rpicam-hello --list-cameras` should list the camera, and `i2cdetect -y 1` should show `44` (SHT31) or `76`/`77` (BME280).
+4. Check the hardware: `rpicam-hello --list-cameras` should list the camera, and `i2cdetect -y 1` should show `44` (SHT31) or `76`/`77` (BME280). Then `.venv/bin/python -m garagecam --check-config` tries each part (storage, temperature sensor, camera, PIR, siren relay, Twilio) and prints OK or FAIL with the reason for each. Stop the service first (`sudo systemctl stop garagecam`), since it holds the camera and the GPIO pins.
 
 ### 2. Twilio
 
 1. In `.env`, set `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, and `ALERT_PHONE_NUMBERS` (comma separated, like `+16125551234,+16125555678`).
 2. For text replies (`SIREN`, `OFF`, `OK`): in the Twilio console open your number (or its Messaging Service), and under "A message comes in" set **Webhook, HTTP POST** to `https://garagecam.bartucz.com/twilio/sms`. Only replies from `ALERT_PHONE_NUMBERS` with a valid Twilio signature are acted on. Don't use `STOP`: Twilio treats it as unsubscribing from all texts (reply `START` to undo that). If the number already uses a webhook for something else, the remote siren still works from the web page.
 3. Calls need no Twilio setup. The Pi passes the call script to Twilio directly, and Twilio reports the keypress to `https://garagecam.bartucz.com/twilio/ack`.
-4. Test: `.venv/bin/python -m garagecam --test-text`.
+4. Test: `.venv/bin/python -m garagecam --test-text`. It works while the service runs, but then the text comes without a picture because the service holds the camera.
 
 Texts with pictures (MMS) are only sent to US and Canadian numbers by Twilio.
 
@@ -91,7 +91,7 @@ Texts with pictures (MMS) are only sent to US and Canadian numbers by Twilio.
 
 1. Create a free account and a check with **period 5 minutes** and **grace 10 minutes**.
 2. Put its ping URL in `HEALTHCHECK_URL`.
-3. Add the notification methods you want (email, phone app, SMS). The Pi also reports "fail" while the sensor is broken or an alarm is active.
+3. Add the notification methods you want (email, phone app, SMS). The Pi also reports "fail" while any part is not working or an alarm is active.
 
 ### 5. Start it
 
@@ -117,7 +117,8 @@ To run it with a fake sensor and camera, make a `.env` with `SIMULATE=true` and 
 - **High temperature:** two readings in a row at or above `HIGH_TEMP_F`. It re-arms once the temperature drops 10°F below the limit.
 - **Rapid rise:** the best-fit slope of the last 60 seconds of readings (taken every 2 seconds, with a 3-reading median to ignore a single bad read) is at or above `RISE_RATE_F_PER_MIN`.
 - **Both escalate:** text with picture, siren (shuts off by itself after 5 minutes), and calls to everyone every 3 minutes for up to 20 rounds until acknowledged.
-- **Sensor failure:** 15 failed reads in a row (30 seconds) sends a text, since a fire can also melt the sensor wire.
+- **Sensor failure:** 15 failed reads in a row (30 seconds) counts as not working, since a fire can also melt the sensor wire (see below).
+- **Parts that aren't working:** the service never stops because a part is missing or broken. The temperature sensor, camera, PIR, siren relay, storage and Twilio texts each have a status. One that can't start or stops working is logged in plain words, retried every minute (camera every 5 minutes), and you get one text when it fails and one when it works again (at most one per part per `HEALTH_TEXT_GAP_MIN`, 15 minutes). The noon check and the web page list what isn't working. With `MOTION_SOURCE=both` or `either`, if the camera or the PIR is down the other one is used alone. If `DATA_DIR` can't be used, files go to a temporary folder until it's fixed and the service is restarted.
 - **Motion:** the camera compares each frame to the one before. More than 1% of the picture changing counts, and whole-picture changes such as lights switching on are ignored. By default the PIR sensor must also see motion within the same 2 seconds. Set `MOTION_SOURCE=camera` to run without a PIR.
 
 ## Files

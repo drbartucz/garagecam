@@ -13,6 +13,7 @@ from dotenv import load_dotenv
 from werkzeug.serving import make_server
 
 from .app import GarageCam
+from .checks import check_parts, send_test_text
 from .config import Config, ConfigError
 from .web import create_app
 
@@ -20,7 +21,8 @@ from .web import create_app
 def main() -> int:
     parser = argparse.ArgumentParser(prog="garagecam")
     parser.add_argument("--env", default=os.environ.get("GARAGECAM_ENV_FILE", ".env"), help="settings file")
-    parser.add_argument("--check-config", action="store_true", help="validate settings and exit")
+    parser.add_argument("--check-config", action="store_true",
+                        help="validate settings, try each part (sensor, camera, PIR, siren relay, storage, Twilio) and exit")
     parser.add_argument("--test-text", action="store_true", help="send one test text and exit")
     args = parser.parse_args()
 
@@ -34,14 +36,11 @@ def main() -> int:
         return 2
     if args.check_config:
         print("Settings OK. Alert numbers:", ", ".join(cfg.alert_numbers) or "(none)")
-        return 0
+        return check_parts(cfg)
+    if args.test_text:
+        return send_test_text(cfg)
 
     gc = GarageCam(cfg)
-    if args.test_text:
-        gc.camera.start()
-        gc.notifier.text("Garage cam test text.", gc.snapshot("test"))
-        gc.camera.stop()
-        return 0
 
     gc.start()
     server = make_server(cfg.web_host, cfg.web_port, create_app(gc), threaded=True)

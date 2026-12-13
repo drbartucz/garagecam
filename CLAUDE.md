@@ -8,7 +8,7 @@ Garage monitor for a Raspberry Pi 4B: temperature alarm with Twilio text, voice-
 pip install -r requirements-dev.txt && pip install -e . --no-deps   # dev setup on a PC
 pytest                                    # all tests; no hardware needed
 python -m garagecam                       # run (reads ./.env); SIMULATE=true fakes hardware
-python -m garagecam --check-config        # validate .env
+python -m garagecam --check-config        # validate .env and try each part (OK/FAIL per part)
 python -m garagecam --test-text           # send one real text with a picture
 ```
 
@@ -23,7 +23,9 @@ On the Pi: `bash scripts/install.sh` once, then `sudo systemctl restart garageca
 - `notify.py` – Twilio texts/calls, TwiML, HMAC-signed expiring picture links.
 - `gpio.py` – siren relay (auto-off timer) and PIR via gpiozero.
 - `storage.py` – file layout under DATA_DIR, event/temperature logs, state.json, retention cleanup.
-- `app.py` – `GarageCam` wires it all and runs the temperature, motion and schedule threads.
+- `health.py` – `Health`: per-part working/not-working status and the fail/fix texts; `explain()` turns hardware errors into plain reasons.
+- `checks.py` – `--check-config` (tries each part once) and `--test-text`, without building the whole app.
+- `app.py` – `GarageCam` wires it all and runs the temperature, motion and schedule threads. Each hardware part is opened in `_open_*`, retried from the schedule loop, and reported through `self.health`.
 - `web.py` – Flask routes. `/m/` and `/twilio/` are public (Cloudflare Access bypass) and must stay protected by signature checks; everything else sits behind Cloudflare Access.
 
 ## Rules
@@ -31,6 +33,7 @@ On the Pi: `bash scripts/install.sh` once, then `sudo systemctl restart garageca
 - Hardware libraries (`picamera2`, `libcamera`, `gpiozero`, `board`, `adafruit_*`) are imported inside the classes that need them, so the package imports and tests run on Windows/Linux without them. Keep it that way, and give any new hardware a Sim stand-in.
 - On the Pi, numpy, Pillow, picamera2 and gpiozero come from apt into a `--system-site-packages` venv. Don't add them to `requirements.txt`.
 - Never commit `.env` or anything under `data/`. Phone numbers and Twilio credentials live only in `.env`.
+- A missing or broken part must never stop the service: open hardware in a try, mark it in `GarageCam.health` with a plain reason, give it a retry, and keep the rest running.
 - Safety-critical paths: the siren must always have an auto-off, alarm calls must have a round limit, and failures in one notification must not stop the others.
 - Twilio validates the public URL it called: rebuild it from `PUBLIC_BASE_URL` + request path, not from the local request URL.
 - Times shown to the user are America/Chicago. The Pi's system time zone is set to it by install.sh.
@@ -40,9 +43,10 @@ On the Pi: `bash scripts/install.sh` once, then `sudo systemctl restart garageca
 
 Code work only; hands-on setup steps live in John's Todoist, not here. Update this section when something gets verified on the Pi.
 
-**Verified (off the Pi only, 2026-12-05):** `pytest` passes (24 tests: alert logic, config, signed links, TwiML, alarm escalation and ack, retention, daily-check timing, a simulated end-to-end run, remote siren by text reply and web button). `SIMULATE=true` runs the web page, MJPEG stream and dry-run texts on a PC.
+**Verified (off the Pi only, 2026-12-05):** `pytest` passes (24 tests: alert logic, config, signed links, TwiML, alarm escalation and ack, retention, daily-check timing, a simulated end-to-end run, remote siren by text reply and web button). `SIMULATE=true` runs the web page, MJPEG stream and dry-run texts on a PC. 2026-12-13: 34 tests, adding part health (missing sensor at start, sensor dying and coming back, busy siren pin, unusable DATA_DIR, motion source fallback, `--check-config` per part, `--test-text` without a camera).
 
 **Not yet run on real hardware:**
+- Part health with real failures: SHT31 unplugged at start and mid-run (Blinka error text, reopen after reconnect), service running while `--check-config` / `--test-text` run, camera reopen after a failure.
 - picamera2 pipeline: H.264 on main + MJPEG on lores at the same time, `CircularOutput2`/`PyavOutput` clips, snapshots from `RGB888` main (colour order), Camera Module 3 autofocus. Most likely to need fixes.
 - Motion tuning (`MOTION_PIXEL_THRESHOLD`, `MOTION_AREA_PCT`) with the IR light at night, and PIR + camera agreement timing (2 s window).
 - SHT31/BME280 reads through Blinka; siren relay and PIR through gpiozero on Bookworm/Trixie.

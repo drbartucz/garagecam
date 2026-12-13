@@ -65,6 +65,7 @@ class Notifier:
         self.cfg = cfg
         self.data_dir = Path(data_dir)
         self._client = None
+        self.on_result = None  # called with (sent, tried, last error) after each text
         if not cfg.dry_run:
             from twilio.rest import Client
 
@@ -83,6 +84,7 @@ class Notifier:
         numbers = numbers if numbers is not None else self.cfg.alert_numbers
         link = self.link_for(picture)
         ok = 0
+        last_err = None
         for number in numbers:
             if self._client is None:
                 log.info("DRY RUN text to %s: %s%s", number, body, f" [picture {link or picture}]" if picture else "")
@@ -95,8 +97,11 @@ class Notifier:
                 msg = self._client.messages.create(**kwargs)
                 log.info("Text to %s queued: %s", number, msg.sid)
                 ok += 1
-            except Exception:  # keep going so other numbers still get it
+            except Exception as err:  # keep going so other numbers still get it
                 log.exception("Text to %s failed", number)
+                last_err = err
+        if self.on_result:
+            self.on_result(ok, len(numbers), last_err)
         return ok
 
     def call(self, number: str, message: str, alarm_id: str) -> str | None:

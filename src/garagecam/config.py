@@ -81,6 +81,10 @@ class Config:
     rise_window_sec: float = 60.0
     low_temp_f: float | None = None  # blank = no freeze alert
     sensor_fail_count: int = 15  # consecutive failed reads before texting
+    temp_sensor_remind_hours: float = 0.0  # 0 = text once when the sensor fails, no reminders
+
+    # Part health texts
+    health_text_gap_min: float = 15.0  # at most one fail/fix text per part this often
 
     # Motion and camera
     camera: str = "picamera2"  # picamera2 | sim
@@ -150,6 +154,8 @@ class Config:
             rise_window_sec=_float(g("RISE_WINDOW_SEC"), 60.0),
             low_temp_f=_float(g("LOW_TEMP_F"), None),
             sensor_fail_count=_int(g("SENSOR_FAIL_COUNT"), 15),
+            temp_sensor_remind_hours=_float(g("TEMP_SENSOR_REMIND_HOURS"), 0.0),
+            health_text_gap_min=_float(g("HEALTH_TEXT_GAP_MIN"), 15.0),
             camera=g("CAMERA", "sim" if simulate else "picamera2").strip().lower(),
             motion_source=g("MOTION_SOURCE", "both").strip().lower(),
             pir_gpio=_int(g("PIR_GPIO"), 17),

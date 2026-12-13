@@ -47,10 +47,28 @@ class Camera:
 
     def start(self) -> None: ...
     def stop(self) -> None: ...
+    def close(self) -> None: self.stop()
     def motion_frame(self) -> np.ndarray: raise NotImplementedError
     def snapshot(self, path: Path) -> Path: raise NotImplementedError
     def start_clip(self, path: Path) -> None: raise NotImplementedError
     def stop_clip(self) -> None: raise NotImplementedError
+
+
+class NoCamera(Camera):
+    """Stand-in while the real camera can't be opened. The live view stays blank."""
+
+    def __init__(self, reason: str):
+        super().__init__()
+        self.reason = reason
+
+    def motion_frame(self) -> np.ndarray:
+        raise RuntimeError(f"camera not working: {self.reason}")
+
+    def snapshot(self, path: Path) -> Path:
+        raise RuntimeError(f"camera not working: {self.reason}")
+
+    def start_clip(self, path: Path) -> None: ...
+    def stop_clip(self) -> None: ...
 
 
 class PiCamera(Camera):
@@ -99,6 +117,16 @@ class PiCamera(Camera):
         except Exception:
             log.exception("Camera stop")
 
+    def close(self) -> None:
+        """Stop and let go of the camera so a fresh PiCamera can open it."""
+        try:
+            self.stop()
+        finally:
+            try:
+                self.picam2.close()
+            except Exception:
+                pass
+
     def motion_frame(self) -> np.ndarray:
         yuv = self.picam2.capture_array("lores")
         return yuv[: LORES[1], : LORES[0]]  # brightness (Y) plane only
@@ -116,7 +144,7 @@ class PiCamera(Camera):
         from picamera2.outputs import PyavOutput
 
         with self._lock:
-            if self._recording:
+            if self._recording or not hasattr(self, "circular"):
                 return
             path.parent.mkdir(parents=True, exist_ok=True)
             self.circular.open_output(PyavOutput(str(path)))

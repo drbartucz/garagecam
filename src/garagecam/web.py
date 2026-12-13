@@ -37,12 +37,17 @@ PAGE = """<!doctype html>
  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:12px 0}
  .card{background:#222;border-radius:6px;padding:10px} .card b{display:block;font-size:1.4em}
  .alarm{background:#b00020;padding:12px;border-radius:6px;font-weight:bold}
+ .problem{background:#6b4b00;padding:12px;border-radius:6px;margin:12px 0} .problem ul{margin:6px 0}
  button{font-size:1em;padding:10px 14px;margin:4px 4px 4px 0;border:0;border-radius:6px;cursor:pointer}
  .ack{background:#ffcc00} .siren{background:#d32f2f;color:#fff} .sirenbar{background:#5a0010;padding:12px;border-radius:6px;margin:12px 0} a{color:#8cf} details{margin-top:12px}
 </style></head><body><main>
 <h1>Garage cam</h1>
 {% if s.alarm.active %}<div class="alarm">ALARM: {{ s.alarm.message }}
  <form method="post" action="ack"><button class="ack">Acknowledge and silence</button></form></div>{% endif %}
+{% set broken = s.health|rejectattr("ok")|list %}
+{% if broken %}<div class="problem"><b>Not working:</b><ul>
+ {% for p in broken %}<li>{{ p.label }} since {{ p.since_text }}: {{ p.reason }}</li>{% endfor %}
+ </ul>Retried every minute. Motion uses: {{ s.motion_source }}.</div>{% endif %}
 <img class="live" src="stream.mjpg" alt="Live garage camera">
 {% if siren_enabled %}<div class="sirenbar">
  {% if s.alarm.siren_on %}<b>Siren is sounding.</b>
@@ -64,6 +69,9 @@ PAGE = """<!doctype html>
 <form method="post" action="test-text" style="display:inline"><button>Send test text</button></form>
 <form method="post" action="daily-check" style="display:inline"><button>Send daily check now</button></form>
 {% if simulate %}<form method="post" action="sim-motion" style="display:inline"><button>Simulate motion</button></form>{% endif %}
+<details><summary>Parts</summary><ul>
+{% for p in s.health %}<li>{{ p.label }}: {{ "working" if p.ok else "NOT WORKING (" ~ p.reason ~ ")" }}</li>{% endfor %}
+</ul></details>
 <details open><summary>Motion clips (kept {{ days }} days)</summary>
 {% for day, files in clips.items() %}<h3>{{ day }}</h3>
  {% for f in files %}<a href="files/clips/{{ day }}/{{ f }}">{{ f[:2] }}:{{ f[2:4] }}:{{ f[4:6] }}</a> {% endfor %}
@@ -207,8 +215,11 @@ def create_app(gc) -> Flask:
             return Response("<Response/>", mimetype="text/xml")
         # Not "STOP": Twilio treats that as an opt-out from all texts.
         if word == "siren":
-            if not gc.alarm.sound_siren(sender):
+            if not gc.siren.enabled:
                 return twiml_message("The siren is turned off in settings (SIREN_ENABLED).")
+            if not gc.siren.working:
+                return twiml_message("The siren relay is not working right now, so the siren can't sound.")
+            gc.alarm.sound_siren(sender)
         elif word in ("off", "ok", "ack", "silence", "quiet"):
             if gc.alarm.silence(sender) is None:
                 return twiml_message("Nothing is sounding. Reply SIREN to sound the siren.")

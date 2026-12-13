@@ -31,6 +31,9 @@ class Storage:
         self.retention_days = retention_days
         self.min_free_gb = min_free_gb
         self._lock = threading.Lock()
+        # Called after each log write with None, or the OSError if it failed
+        # (disk full, drive gone). Set by the app to track storage health.
+        self.on_write = None
         for d in PRUNED_DIRS:
             (self.root / d).mkdir(parents=True, exist_ok=True)
 
@@ -48,11 +51,21 @@ class Storage:
 
     # ----------------------------------------------------------------- logs
 
+    def _wrote(self, err: OSError | None) -> None:
+        if err is not None:
+            log.error("Can't write to %s: %s", self.root, err)
+        if self.on_write:
+            self.on_write(err)
+
     def log_event(self, kind: str, **data) -> None:
         day, _ = self._stamp()
         row = {"ts": time.time(), "time": datetime.now().isoformat(timespec="seconds"), "kind": kind, **data}
-        with self._lock, open(self.root / "events" / f"{day}.jsonl", "a", encoding="utf-8") as f:
-            f.write(json.dumps(row, default=str) + "\n")
+        try:
+            with self._lock, open(self.root / "events" / f"{day}.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, default=str) + "\n")
+        except OSError as err:
+            return self._wrote(err)
+        self._wrote(None)
 
     def events_since(self, since_ts: float) -> list[dict]:
         out = []
@@ -71,12 +84,16 @@ class Storage:
         day, _ = self._stamp()
         path = self.root / "temps" / f"{day}.csv"
         new = not path.exists()
-        with self._lock, open(path, "a", newline="", encoding="utf-8") as f:
-            w = csv.writer(f)
-            if new:
-                w.writerow(["time", "temp_f", "humidity"])
-            w.writerow([datetime.now().isoformat(timespec="seconds"), f"{temp_f:.1f}",
-                        "" if humidity is None else f"{humidity:.1f}"])
+        try:
+            with self._lock, open(path, "a", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                if new:
+                    w.writerow(["time", "temp_f", "humidity"])
+                w.writerow([datetime.now().isoformat(timespec="seconds"), f"{temp_f:.1f}",
+                            "" if humidity is None else f"{humidity:.1f}"])
+        except OSError as err:
+            return self._wrote(err)
+        self._wrote(None)
 
     # ----------------------------------------------------------------- state
 

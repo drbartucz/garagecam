@@ -3,23 +3,30 @@
 from __future__ import annotations
 
 import logging
+import tempfile
 import threading
 import time
 import urllib.request
 from collections import deque
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import sysinfo
 from .alarm import AlarmManager
-from .camera import MotionDetector, make_camera
+from .camera import Camera, MotionDetector, NoCamera, make_camera
 from .config import Config
 from .gpio import PIR, Siren
+from .health import Health, explain
 from .notify import Notifier
 from .storage import Storage
 from .temperature import TempMonitor, make_sensor
 
 log = logging.getLogger(__name__)
+
+RETRY_SEC = 60  # how often to try reopening a part that isn't working
+CAMERA_RETRY_SEC = 300
+CAMERA_FAIL_COUNT = 10  # motion loop errors in a row before the camera counts as failed
 
 
 def daily_check_due(now_local: datetime, last_sent_date: str | None, hhmm: str) -> bool:
@@ -30,23 +37,59 @@ def daily_check_due(now_local: datetime, last_sent_date: str | None, hhmm: str) 
     return now_local >= target and last_sent_date != now_local.date().isoformat()
 
 
+def open_storage(cfg: Config) -> tuple[Storage, str | None]:
+    """Storage under DATA_DIR, or under a temporary folder if DATA_DIR can't be used,
+    so the heat alarm keeps running. Returns (storage, reason DATA_DIR failed)."""
+    try:
+        return Storage(cfg.data_dir, cfg.retention_days, cfg.min_free_gb), None
+    except OSError as err:
+        fallback = Path(tempfile.gettempdir()) / "garagecam-data"
+        reason = (f"can't use DATA_DIR {cfg.data_dir} ({explain(err)}); "
+                  f"saving to {fallback} for now, which is lost on reboot")
+        cfg.data_dir = fallback
+        return Storage(fallback, cfg.retention_days, cfg.min_free_gb), reason
+
+
 class GarageCam:
+    """Every hardware part is optional at run time: one that can't start is marked
+    not working in self.health, retried every minute, and the rest keep running."""
+
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.tz = ZoneInfo(cfg.timezone)
-        self.storage = Storage(cfg.data_dir, cfg.retention_days, cfg.min_free_gb)
+        self.health = Health(cfg.health_text_gap_min * 60)
+        h = self.health
+        h.add("temp", f"Temperature sensor ({cfg.temp_sensor.upper()})",
+              remind_sec=cfg.temp_sensor_remind_hours * 3600 or None)
+        h.add("camera", "Camera")
+        if cfg.motion_source != "camera":
+            h.add("pir", "Motion sensor (PIR)")
+        if cfg.siren_enabled:
+            h.add("siren", "Siren relay")
+        h.add("storage", "Storage")
+        h.add("texts", "Twilio texts")
+
+        self.storage, storage_problem = open_storage(cfg)
+        if storage_problem:
+            h.fail("storage", storage_problem)
+        self.storage.on_write = self._storage_wrote
         self.notifier = Notifier(cfg, cfg.data_dir)
+        self.notifier.on_result = self._texts_result
         self.siren = Siren(cfg.siren_enabled, cfg.siren_gpio, cfg.siren_active_high, cfg.siren_max_sec, cfg.simulate)
+        self._open_siren()
         self.alarm = AlarmManager(cfg, self.notifier, self.siren, self.storage.log_event)
-        self.sensor = make_sensor(cfg.temp_sensor, cfg.temp_i2c_address, cfg.data_dir)
+        self.sensor = None
+        self._open_sensor()
         self.temps = TempMonitor(cfg.high_temp_f, cfg.high_temp_reset_f, cfg.rise_rate_f_per_min,
                                  cfg.rise_window_sec, cfg.low_temp_f, cfg.sensor_fail_count)
-        self.camera = make_camera(cfg)
+        self.camera: Camera = NoCamera("not started")
+        self._camera_errors = 0
+        self._open_camera(start=False)
         self.pir = PIR(cfg.pir_gpio, cfg.simulate) if cfg.motion_source != "camera" else None
+        self._open_pir()
         self.motion = MotionDetector(cfg.motion_pixel_threshold, cfg.motion_area_pct)
 
         self.minute_temps: deque[tuple[float, float]] = deque(maxlen=24 * 60)
-        self.sensor_ok = True
         self.motion_active = False
         self.last_motion_text = 0.0
         self.started = time.time()
@@ -54,24 +97,137 @@ class GarageCam:
 
     # ------------------------------------------------------------------ lifecycle
 
+    @property
+    def sensor_ok(self) -> bool:
+        return self.health.is_ok("temp")
+
+    # ------------------------------------------------------------------ parts
+
+    def _open_sensor(self) -> None:
+        try:
+            self.sensor = make_sensor(self.cfg.temp_sensor, self.cfg.temp_i2c_address, self.cfg.data_dir)
+            log.info("Temperature sensor opened")
+        except Exception as err:
+            self.sensor = None
+            self.health.fail("temp", explain(err))
+        # Marked working only after its first good reading, in _temp_loop.
+
+    def _open_camera(self, start: bool) -> None:
+        old, self.camera = self.camera, NoCamera("reopening")
+        try:
+            old.close()
+        except Exception:
+            pass
+        try:
+            cam = make_camera(self.cfg)
+            if start:
+                try:
+                    cam.start()
+                except Exception:
+                    cam.close()
+                    raise
+            self.camera = cam
+            self._camera_errors = 0
+            self.health.ok("camera")
+        except Exception as err:
+            reason = explain(err, "camera")
+            self.camera = NoCamera(reason)
+            self.health.fail("camera", reason)
+
+    def _open_pir(self) -> None:
+        if self.pir is None:
+            return
+        try:
+            self.pir.open()
+            self.health.ok("pir")
+        except Exception as err:
+            self.health.fail("pir", explain(err))
+
+    def _open_siren(self) -> None:
+        if not self.cfg.siren_enabled:
+            return
+        try:
+            self.siren.open()
+            self.health.ok("siren")
+        except Exception as err:
+            self.health.fail("siren", explain(err))
+
+    def _storage_wrote(self, err) -> None:
+        if err is None:
+            if self.cfg.data_dir == Path(tempfile.gettempdir()) / "garagecam-data":
+                return  # still on the fallback folder: stays failed until restart
+            self.health.ok("storage")
+        else:
+            self.health.fail("storage", f"can't write to {self.cfg.data_dir} ({explain(err)})")
+
+    def _texts_result(self, sent: int, tried: int, err) -> None:
+        if tried and sent == 0:
+            self.health.fail("texts", f"Twilio refused or unreachable ({err})")
+        elif sent:
+            self.health.ok("texts")
+
+    def _retry_failed(self, now: float) -> None:
+        """Try again to open parts that aren't working."""
+        if self.sensor is None:
+            self._open_sensor()
+        if self.pir is not None and not self.pir.working:
+            self._open_pir()
+        if self.cfg.siren_enabled and not self.siren.working:
+            self._open_siren()
+        if not self.health.is_ok("camera") and now >= self._next_camera_retry:
+            self._next_camera_retry = now + CAMERA_RETRY_SEC
+            log.info("Trying to reopen the camera")
+            self._open_camera(start=True)
+
+    def _fmt_time(self, ts: float) -> str:
+        t = datetime.fromtimestamp(ts, self.tz)
+        when = f"{t:%I:%M %p}".lstrip("0")
+        return when if t.date() == datetime.now(self.tz).date() else f"{t:%b} {t.day} {when}"
+
+    def flush_health(self) -> None:
+        """Text any part that stopped or started working since the last text."""
+        body = self.health.pending_text(self._fmt_time)
+        if body:
+            self.storage.log_event("health", message=body)
+            self.notifier.text(body)
+
+    # ------------------------------------------------------------------ lifecycle
+
     def start(self) -> None:
-        self.camera.start()
+        self._next_camera_retry = time.time() + CAMERA_RETRY_SEC
+        if self.health.is_ok("camera"):
+            try:
+                self.camera.start()
+            except Exception as err:
+                self.camera.close()
+                reason = explain(err, "camera")
+                self.camera = NoCamera(reason)
+                self.health.fail("camera", reason)
         for target, name in ((self._temp_loop, "temperature"), (self._motion_loop, "motion"),
                              (self._schedule_loop, "schedule")):
             threading.Thread(target=target, name=name, daemon=True).start()
-        self.storage.log_event("started")
-        log.info("garagecam running")
+        self.storage.log_event("started", problems=[p.label for p in self.health.problems()])
+        if self.health.all_ok:
+            log.info("garagecam running, all parts working")
+        else:
+            log.warning("garagecam running WITHOUT: %s",
+                        "; ".join(f"{p.label} ({p.reason})" for p in self.health.problems()))
 
     def stop(self) -> None:
         self._stop.set()
         self.siren.off()
         self.camera.stop()
+        self.siren.close()
+        if self.pir:
+            self.pir.close()
 
     def snapshot(self, kind: str):
+        if not self.health.is_ok("camera"):
+            return None
         try:
             return self.camera.snapshot(self.storage.snapshot_path(kind))
-        except Exception:
-            log.exception("Snapshot failed")
+        except Exception as err:
+            log.warning("Snapshot failed: %s", err)
             return None
 
     # ------------------------------------------------------------------ temperature
@@ -79,10 +235,14 @@ class GarageCam:
     def _temp_loop(self) -> None:
         last_logged_minute = None
         while not self._stop.is_set():
+            sensor = self.sensor
+            if sensor is None:  # couldn't be opened; the schedule loop retries it
+                self._stop.wait(self.cfg.temp_poll_sec)
+                continue
             try:
-                reading = self.sensor.read()
+                reading = sensor.read()
                 events = self.temps.add(reading)
-                self.sensor_ok = True
+                self.health.ok("temp")
                 minute = int(reading.ts // 60)
                 if minute != last_logged_minute:
                     last_logged_minute = minute
@@ -90,13 +250,17 @@ class GarageCam:
                     self.storage.log_temp(reading.temp_f, reading.humidity)
             except Exception as err:  # sensor unplugged, I2C glitch, ...
                 log.warning("Temperature read failed: %s", err)
-                self.sensor_ok = False
                 events = self.temps.read_failed(err)
+                if events:  # failed sensor_fail_count times in a row
+                    self.health.fail("temp", explain(err))
+                    self.sensor = None  # reopen it from scratch on the next retry
             for ev in events:
                 self._handle_temp_event(ev)
             self._stop.wait(self.cfg.temp_poll_sec)
 
     def _handle_temp_event(self, ev) -> None:
+        if ev.kind in ("sensor_fail", "sensor_ok"):
+            return  # reported through self.health
         log.warning("Temperature event %s: %s", ev.kind, ev.message)
         self.storage.log_event("temperature", type=ev.kind, temp_f=ev.temp_f, rate=ev.rate_f_per_min)
         picture = self.snapshot(ev.kind)
@@ -107,12 +271,39 @@ class GarageCam:
 
     # ------------------------------------------------------------------ motion
 
+    def motion_source(self) -> str:
+        """MOTION_SOURCE, except that with one of camera and PIR down, the other
+        is used alone so motion is still caught."""
+        src = self.cfg.motion_source
+        cam_ok = self.health.is_ok("camera")
+        pir_ok = self.pir is not None and self.health.is_ok("pir")
+        if src in ("both", "either"):
+            if cam_ok and not pir_ok:
+                return "camera"
+            if pir_ok and not cam_ok:
+                return "pir"
+            if not cam_ok and not pir_ok:
+                return "none"
+        if src == "camera" and not cam_ok or src == "pir" and not pir_ok:
+            return "none"
+        return src
+
     def _motion_now(self) -> bool:
+        src = self.motion_source()
+        if src == "none":
+            return False
         cam = False
-        if self.cfg.motion_source != "pir":
-            cam = self.motion.update(self.camera.motion_frame())
-        pir = self.pir.active() if self.pir else False
-        return {"camera": cam, "pir": pir, "either": cam or pir, "both": cam and pir}[self.cfg.motion_source]
+        if src != "pir":
+            try:
+                cam = self.motion.update(self.camera.motion_frame())
+                self._camera_errors = 0
+            except Exception as err:
+                self._camera_errors += 1
+                if self._camera_errors >= CAMERA_FAIL_COUNT:
+                    self.health.fail("camera", explain(err, "camera"))
+                raise
+        pir = self.pir.active() if self.pir and src != "camera" else False
+        return {"camera": cam, "pir": pir, "either": cam or pir, "both": cam and pir}[src]
 
     def _motion_loop(self) -> None:
         clip_started = last_seen = 0.0
@@ -133,8 +324,11 @@ class GarageCam:
                     self._end_clip()
                 if self.motion_active and now - clip_started > self.cfg.clip_max_sec:
                     self._end_clip()  # a new clip starts if motion is still going
-            except Exception:
-                log.exception("Motion loop error")
+            except Exception as err:
+                if self._camera_errors <= 1:
+                    log.exception("Motion loop error")
+                else:
+                    log.warning("Motion loop error: %s", err)
                 self._stop.wait(5)
             self._stop.wait(0.2)
 
@@ -162,9 +356,14 @@ class GarageCam:
 
     def _schedule_loop(self) -> None:
         next_beat = next_prune = 0.0
+        next_retry = time.time() + RETRY_SEC
         while not self._stop.is_set():
             now = time.time()
             try:
+                if now >= next_retry:
+                    next_retry = now + RETRY_SEC
+                    self._retry_failed(now)
+                self.flush_health()
                 state = self.storage.load_state()
                 now_local = datetime.now(self.tz)
                 if daily_check_due(now_local, state.get("daily_sent"), self.cfg.daily_check_time):
@@ -182,7 +381,7 @@ class GarageCam:
 
     def _heartbeat(self) -> None:
         url = self.cfg.healthcheck_url
-        if not self.sensor_ok or self.alarm.active:
+        if not self.health.all_ok or self.alarm.active:
             url += "/fail"
         try:
             urllib.request.urlopen(url, timeout=10).read()
@@ -204,6 +403,8 @@ class GarageCam:
             "low_24h": round(min(temps), 1) if temps else None,
             "high_24h": round(max(temps), 1) if temps else None,
             "sensor_ok": self.sensor_ok,
+            "health": [dict(p, since_text=self._fmt_time(p["since"])) for p in self.health.status()],
+            "motion_source": self.motion_source(),
             "motion_active": self.motion_active,
             "motion_events_24h": sum(1 for e in events if e["kind"] == "motion"),
             "alarm": self.alarm.status(),
@@ -219,7 +420,13 @@ class GarageCam:
 
     def daily_text(self, s: dict) -> str:
         parts = ["Garage daily check."]
-        if s["temp_f"] is not None:
+        broken = [p for p in s["health"] if not p["ok"]]
+        if broken:
+            parts.append("NOT WORKING: " + "; ".join(
+                f"{p['label']} since {p['since_text']} ({p['reason']})" for p in broken) + ".")
+        else:
+            parts.append("All parts working.")
+        if s["temp_f"] is not None and s["sensor_ok"]:
             parts.append(f"Temp {s['temp_f']:.0f}°F (24h {s['low_24h']:.0f}-{s['high_24h']:.0f}°F).")
         else:
             parts.append("Temperature sensor NOT reading.")
