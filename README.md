@@ -29,7 +29,7 @@ Prices are rough and change often.
 | PIR motion sensor (HC-SR501 or Adafruit PIR) | Motion counts only when the camera and the PIR agree (`MOTION_SOURCE=both`, the default), which cuts false alarms from bugs, shadows and headlights. | $5–10 |
 | 1-channel 5 V relay module, **active-high** trigger | Switches the siren. See the wiring note. | $5–8 |
 | 12 V piezo siren, 110–120 dB, plus 12 V 2 A power supply | | $15–25 |
-| 128 GB or larger USB 3 flash drive (or SSD) to boot from | Holds the OS and 30 days of clips; no microSD card. SD cards wear out under constant writes. | $20–30 |
+| 128 GB or larger USB 3 flash drive to boot from | Holds the OS and 30 days of clips; no microSD card. SD cards wear out under constant writes. | $20–30 |
 | Case with ventilation, mounted away from heat sources | The Pi itself should stay under ~120°F air temperature in normal use. | $10–15 |
 | **Network: 2× Ubiquiti NanoStation 5AC Loco** (or similar point-to-point bridge pair) | For 150 ft line of sight this is far more reliable than a WiFi dongle through a window. One at the house plugged into your router, one at the garage plugged into the Pi's Ethernet port. | ~$100 pair |
 | Alternative: USB WiFi adapter with external antenna (Alfa AWUS036ACM) | Cheaper, works if the house WiFi reaches the garage window. | $35–45 |
@@ -126,7 +126,7 @@ Run these from the garagecam folder on the Pi:
 1. In the Cloudflare dashboard go to **Zero Trust → Networks → Tunnels → Create a tunnel** (type *Cloudflared*), name it `garagecam`, choose Debian / arm64, and run the install command it shows on the Pi. That installs `cloudflared` as a service.
 2. In the tunnel's **Public hostname** tab add `garagecam.bartucz.com` → service **HTTP** `localhost:8080`.
 3. In **Zero Trust → Access → Applications**, add a **Self-hosted** application for `garagecam.bartucz.com` with an **Allow** policy for your email address(es). This is the login in front of the live view.
-4. Add a second **Self-hosted** application for the same domain with **paths** `m/` and `twilio/`, with a **Bypass** policy for *Everyone*. Twilio must reach these without logging in. They are still protected: `/m/` links (pictures and clips) are signed and expire, and `/twilio/` requests must carry Twilio's signature.
+4. In that same application, add two more destinations on `garagecam.bartucz.com`, with paths `m/*` and `twilio/*`, and set them to **public** (no login) as destination overrides. Twilio and the links in texts and emails must reach these without logging in. They are still protected: `/m/` links (pictures and clips) are signed and expire, and `/twilio/` requests must carry Twilio's signature. There is no separate bypass application.
 5. Open `https://garagecam.bartucz.com`, log in, and you should see the live view.
 
 ### 5. Offline alert (Healthchecks.io)
