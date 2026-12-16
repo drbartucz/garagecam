@@ -313,11 +313,9 @@ class GarageCam:
         if age > stale_after:
             self.health.fail("network", "can't tell: the network watchdog (garagecam-netwatch) stopped updating")
         elif st.get("mode") == "wifi":
-            if st.get("wifi_connection"):
-                self.health.fail("network", "Ethernet can't reach the router or internet; using the WiFi backup")
-            else:
-                self.health.fail("network", "Ethernet can't reach the router or internet, and the WiFi backup "
-                                            "hasn't connected yet")
+            # Always the same reason: the watchdog's file can lag WiFi joining by up
+            # to 30 s, and any text that gets out at all came over the WiFi backup.
+            self.health.fail("network", "Ethernet can't reach the router or internet; using the WiFi backup")
         else:
             self.health.ok("network")
 

@@ -264,7 +264,7 @@ def test_missing_or_stale_watchdog_is_reported(tmp_path):
         assert "stopped updating" in gc.health.parts["network"].reason
         write(f, mode="wifi", wifi_connection=None)
         gc._check_network(time.time())
-        assert "hasn't connected" in gc.health.parts["network"].reason
+        assert "using the WiFi backup" in gc.health.parts["network"].reason
         assert "Network: wired down, WiFi backup not connected." in gc.daily_text(gc.status())
     finally:
         gc.stop()
@@ -310,7 +310,7 @@ def test_health_text_that_cant_be_sent_is_retried_with_current_reasons(tmp_path,
         assert sent == []
         now[0] += 31
         gc.flush_health()
-        assert len(sent) == 1 and "using the WiFi backup" in sent[0] and "hasn't connected" not in sent[0]
+        assert len(sent) == 1 and "using the WiFi backup" in sent[0]
         now[0] += 3600
         gc.flush_health()  # no "Working again: Twilio texts" after a text got through
         assert len(sent) == 1
