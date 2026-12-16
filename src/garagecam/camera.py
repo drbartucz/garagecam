@@ -5,6 +5,8 @@ Pi Camera Module 3 (NoIR) through picamera2:
     the last few seconds in memory so each clip starts before the motion did.
   * lores stream (640x360, YUV420) -> hardware MJPEG encoder for the live view, and
     its brightness plane is used for motion detection.
+  * a pre-callback burns the date and time (overlay.py) into both streams, so the
+    live view, clips and snapshots all carry it.
 """
 
 from __future__ import annotations
@@ -14,6 +16,8 @@ import logging
 import threading
 import time
 from pathlib import Path
+
+from .overlay import make_overlay
 
 from typing import TYPE_CHECKING
 
@@ -96,6 +100,24 @@ class PiCamera(Camera):
         self.picam2.configure(config)
         self._lock = threading.Lock()
         self._recording = False
+        self.overlay = make_overlay(cfg)
+        self._stamp_failed = False
+        if self.overlay is not None:
+            self.picam2.pre_callback = self._stamp
+
+    def _stamp(self, request) -> None:
+        """Runs on every frame before the encoders and captures see it."""
+        from picamera2 import MappedArray
+
+        try:
+            with MappedArray(request, "main") as m:
+                self.overlay.apply(m.array, self.cfg.video_width, self.cfg.video_height)
+            with MappedArray(request, "lores") as m:
+                self.overlay.apply(m.array, LORES[0], LORES[1])  # Y plane of YUV420
+        except Exception:
+            if not self._stamp_failed:  # log once, keep the video going without it
+                self._stamp_failed = True
+                log.exception("Timestamp overlay failed; video continues without it")
 
     def start(self) -> None:
         from picamera2.encoders import H264Encoder, MJPEGEncoder
@@ -137,7 +159,10 @@ class PiCamera(Camera):
 
     def motion_frame(self) -> np.ndarray:
         yuv = self.picam2.capture_array("lores")
-        return yuv[: LORES[1], : LORES[0]]  # brightness (Y) plane only
+        gray = yuv[: LORES[1], : LORES[0]]  # brightness (Y) plane only
+        if self.overlay is not None:
+            gray = self.overlay.blank(gray.copy())  # the ticking clock isn't motion
+        return gray
 
     def snapshot(self, path: Path) -> Path:
         from PIL import Image
@@ -190,6 +215,7 @@ class SimCamera(Camera):
         self._clip: Path | None = None
         self._clip_start = 0.0
         self.force_motion_until = 0.0  # set by tests or the web page in simulate mode
+        self.overlay = make_overlay(cfg)
 
     def _frame(self) -> np.ndarray:
         import numpy as np
@@ -205,8 +231,11 @@ class SimCamera(Camera):
     def _jpeg(self) -> bytes:
         from PIL import Image, ImageDraw
 
-        img = Image.fromarray(self._frame()).convert("RGB")
-        ImageDraw.Draw(img).text((10, 10), "SIMULATED " + time.strftime("%Y-%m-%d %H:%M:%S"), fill=(255, 255, 0))
+        gray = self._frame()
+        if self.overlay is not None:
+            self.overlay.apply(gray)
+        img = Image.fromarray(gray).convert("RGB")
+        ImageDraw.Draw(img).text((10, LORES[1] - 20), "SIMULATED", fill=(255, 255, 0))
         buf = io.BytesIO()
         img.save(buf, "JPEG", quality=70)
         return buf.getvalue()

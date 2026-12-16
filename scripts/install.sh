@@ -9,7 +9,7 @@ RUN_AS="${SUDO_USER:-$USER}"
 echo "== System packages"
 sudo apt-get update
 sudo apt-get install -y python3-venv python3-picamera2 python3-av python3-numpy python3-pil \
-  python3-gpiozero python3-lgpio i2c-tools ffmpeg
+  python3-gpiozero python3-lgpio i2c-tools ffmpeg fonts-dejavu-core
 
 echo "== Enable I2C, set time zone, add $RUN_AS to hardware groups"
 sudo raspi-config nonint do_i2c 0

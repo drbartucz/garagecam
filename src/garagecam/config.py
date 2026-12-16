@@ -140,6 +140,9 @@ class Config:
     video_fps: int = 15
     camera_hflip: bool = False
     camera_vflip: bool = False
+    timestamp_overlay: bool = True  # date and time burned into live view, clips and pictures
+    timestamp_position: str = "top-left"  # top-left, top-right, bottom-left, bottom-right
+    timestamp_scale: float = 1.0  # text size; 1.0 = 1/24 of the picture height
 
     # Alarm escalation
     siren_enabled: bool = True
@@ -225,6 +228,9 @@ class Config:
             video_fps=_int(g("VIDEO_FPS"), 15),
             camera_hflip=_bool(g("CAMERA_HFLIP"), False),
             camera_vflip=_bool(g("CAMERA_VFLIP"), False),
+            timestamp_overlay=_bool(g("TIMESTAMP_OVERLAY"), True),
+            timestamp_position=g("TIMESTAMP_POSITION", "top-left").strip().lower() or "top-left",
+            timestamp_scale=_float(g("TIMESTAMP_SCALE"), 1.0),
             siren_enabled=_bool(g("SIREN_ENABLED"), True),
             siren_gpio=_int(g("SIREN_GPIO"), 27),
             siren_active_high=_bool(g("SIREN_ACTIVE_HIGH"), True),
@@ -280,6 +286,10 @@ class Config:
             problems.append("TEMP_SENSOR must be bme280, sht31 or sim")
         if self.camera not in {"picamera2", "sim"}:
             problems.append("CAMERA must be picamera2 or sim")
+        if self.timestamp_position not in {"top-left", "top-right", "bottom-left", "bottom-right"}:
+            problems.append("TIMESTAMP_POSITION must be top-left, top-right, bottom-left or bottom-right")
+        if not (0.5 <= self.timestamp_scale <= 2):
+            problems.append("TIMESTAMP_SCALE must be between 0.5 and 2 (1 = normal size)")
         m = re.match(r"^(\d{1,2}):(\d{2})$", self.daily_check_time)
         if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
             problems.append("DAILY_CHECK_TIME must be a time of day like 12:00 (00:00 to 23:59)")
