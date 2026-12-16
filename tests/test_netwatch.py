@@ -279,3 +279,51 @@ def test_check_config_network_line(tmp_path):
     write(tmp_path / "n.json", mode="wifi", wifi_connection="House")
     with pytest.raises(RuntimeError, match="on the WiFi backup"):
         _network(cfg)
+
+
+def test_health_text_that_cant_be_sent_is_retried_with_current_reasons(tmp_path, monkeypatch):
+    gc, f = net_app(tmp_path)
+    try:
+        now = [time.time()]
+        monkeypatch.setattr("garagecam.app.time.time", lambda: now[0])
+        sent, up = [], [False]
+
+        def text(body, picture=None, numbers=None, accepted=None, email=True):
+            if not up[0]:
+                gc._texts_result(0, 1, OSError("Failed to resolve 'api.twilio.com' (name resolution)"))
+                return 0
+            sent.append(body)
+            gc._texts_result(1, 1, None)
+            return 1
+
+        gc.notifier.text = text
+        write(f, mode="wifi", wifi_connection=None, updated=now[0])
+        gc._check_network(now[0])
+        gc.flush_health()  # no network yet: nothing goes out
+        assert sent == [] and not gc.health.is_ok("texts")
+        assert gc.health.parts["texts"].reason == "can't reach Twilio: no internet connection"
+        write(f, mode="wifi", wifi_connection="SSJB", updated=now[0])
+        gc._check_network(now[0])
+        up[0] = True
+        now[0] += 30
+        gc.flush_health()  # waits for the retry time
+        assert sent == []
+        now[0] += 31
+        gc.flush_health()
+        assert len(sent) == 1 and "using the WiFi backup" in sent[0] and "hasn't connected" not in sent[0]
+        now[0] += 3600
+        gc.flush_health()  # no "Working again: Twilio texts" after a text got through
+        assert len(sent) == 1
+    finally:
+        gc.stop()
+
+
+def test_health_unsend_puts_changes_back():
+    from garagecam.health import Health
+    h = Health(min_gap_sec=900, clock=lambda: 1000.0)
+    h.add("network", "Wired network")
+    h.fail("network", "down")
+    body, marked = h.pending(str)
+    assert "Wired network" in body and h.pending(str) is None
+    h.unsend(marked)
+    assert "Wired network" in h.pending(str)[0]

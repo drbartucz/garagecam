@@ -33,6 +33,7 @@ CAMERA_FAIL_COUNT = 10  # motion loop errors in a row before the camera counts a
 SNAPSHOT_TIMEOUT_SEC = 10  # a text waits at most this long for its picture
 DAILY_RETRIES = 3  # extra tries for numbers Twilio didn't accept, DAILY_RETRY_MIN apart
 DAILY_RETRY_MIN = 10
+HEALTH_RETRY_SEC = 60  # a part health text that couldn't be sent is tried again this often
 NETWATCH_GRACE_SEC = 180  # after start, how long the watchdog's state file may be missing
 FALLBACK_DATA_DIR = Path(tempfile.gettempdir()) / "garagecam-data"
 
@@ -149,6 +150,7 @@ class GarageCam:
         self._msg_worker: threading.Thread | None = None
         self.started = time.time()
         self._stop = threading.Event()
+        self._health_retry_at = 0.0
         self._daily: dict | None = None  # today's daily check progress (also in state.json)
 
     # ------------------------------------------------------------------ lifecycle
@@ -262,7 +264,12 @@ class GarageCam:
 
     def _texts_result(self, sent: int, tried: int, err) -> None:
         if tried and sent == 0:
-            self.health.fail("texts", f"Twilio refused or unreachable ({err})")
+            text = str(err)
+            if "name resolution" in text.lower() or "failed to resolve" in text.lower():
+                reason = "can't reach Twilio: no internet connection"
+            else:
+                reason = f"Twilio refused or unreachable ({text[:200]})"
+            self.health.fail("texts", reason)
         elif sent:
             self.health.ok("texts")
 
@@ -332,11 +339,29 @@ class GarageCam:
         return when if t.date() == datetime.now(self.tz).date() else f"{t:%b} {t.day} {when}"
 
     def flush_health(self) -> None:
-        """Text any part that stopped or started working since the last text."""
-        body = self.health.pending_text(self._fmt_time)
-        if body:
+        """Text (and email) any part that stopped or started working since the last
+        text. If neither the text nor the email got out, for example because the
+        network was down or the Pi was still moving to the WiFi backup, the changes
+        are put back and tried again HEALTH_RETRY_SEC later, with the reasons as
+        they are then."""
+        now = time.time()
+        if now < self._health_retry_at:
+            return
+        found = self.health.pending(self._fmt_time)
+        if not found:
+            return
+        body, marked = found
+        texted = self.notifier.text(body, email=False)
+        emailed = self.notifier.email(body)
+        if texted or emailed:
+            self._health_retry_at = 0.0
             self.storage.log_event("health", message=body)
-            self.notifier.text(body)
+            if texted:
+                self.health.settle("texts")  # this text got through: no "working again" for Twilio
+        else:
+            self._health_retry_at = now + HEALTH_RETRY_SEC
+            self.health.unsend(marked)
+            log.warning("Part health text not sent; trying again in %d s", HEALTH_RETRY_SEC)
 
     # ------------------------------------------------------------------ lifecycle
 

@@ -87,14 +87,21 @@ class Health:
     def pending_text(self, fmt_time) -> str | None:
         """The text for changes not yet reported (and reminders that are due), or None.
         Marks them reported."""
+        found = self.pending(fmt_time)
+        return found[0] if found else None
+
+    def pending(self, fmt_time) -> tuple[str, list[tuple[str, bool, float]]] | None:
+        """Like pending_text, but also returns what it marked reported, so a text
+        that couldn't be sent can be put back with unsend()."""
         now = self._clock()
-        failed, fixed = [], []
+        failed, fixed, marked = [], [], []
         with self._lock:
             for p in self.parts.values():
                 reminder = (not p.ok and not p.notified_ok and p.remind_sec
                             and now - p.last_text >= p.remind_sec)
                 if not reminder and (p.ok == p.notified_ok or now - p.last_text < self.min_gap_sec):
                     continue
+                marked.append((p.name, p.notified_ok, p.last_text))
                 p.notified_ok, p.last_text = p.ok, now
                 if p.ok:
                     fixed.append(p.label)
@@ -111,7 +118,22 @@ class Health:
             others = [p.label for p in self.parts.values() if p.ok]
             if others:
                 parts.append("Still working: " + ", ".join(others) + ".")
-        return " ".join(parts)
+        return " ".join(parts), marked
+
+    def unsend(self, marked: list[tuple[str, bool, float]]) -> None:
+        """Put back changes whose text couldn't be sent, so the next pending() reports them."""
+        with self._lock:
+            for name, notified_ok, last_text in marked:
+                p = self.parts[name]
+                p.notified_ok, p.last_text = notified_ok, last_text
+
+    def settle(self, name: str) -> None:
+        """A part that is working again and needs no text about it (Twilio texts,
+        right after a text got through)."""
+        with self._lock:
+            p = self.parts.get(name)
+            if p is not None and p.ok:
+                p.notified_ok = True
 
 
 # --------------------------------------------------------------------------- plain reasons
