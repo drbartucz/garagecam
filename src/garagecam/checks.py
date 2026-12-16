@@ -12,7 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import netwatch
+from . import backup, netwatch
 from .camera import make_camera
 from .config import Config
 from .gpio import PIR, Siren, SirenPower, SupplyPower
@@ -150,6 +150,10 @@ def check_parts(cfg: Config, out=print) -> int:
         checks.append(("Email", "email", _email))
     else:
         out("  --    Email: off (set SMTP_HOST and ALERT_EMAILS in .env to turn it on)")
+    if cfg.backup_enabled:
+        checks.append(("Off-site backup (Cloudflare R2)", "backup", backup.check))
+    else:
+        out("  --    Off-site backup: off (set the R2_ settings in .env to turn it on)")
 
     failed = 0
     busy = False

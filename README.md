@@ -12,6 +12,7 @@ Monitor the temperature and camera in a detached garage with a Raspberry Pi 4B.
 - **Offline alert.** The Pi checks in with [Healthchecks.io](https://healthchecks.io) every 5 minutes. If power or WiFi goes out, Healthchecks.io alerts you, because the Pi can't.
 - **Live view.** A live camera page at `https://garagecam.bartucz.com`, behind a Cloudflare login, through a Cloudflare Tunnel. No router ports are opened.
 - **30 days** of clips, pictures, temperature logs and events are kept on the Pi's USB boot drive, in `~/garagecam-data`.
+- **Off-site backup.** So a fire in the garage can't take the footage with the Pi, every clip and picture is copied to a Cloudflare R2 bucket as soon as it's saved. A motion alert's first 10 seconds go up while the rest is still recording, then the full clip when it ends. R2 deletes its copies after 30 days by itself. If the internet is down, files wait and go up when it's back; if they've been waiting 30 minutes you get a "NOT WORKING: Off-site backup" text.
 
 All thresholds and timings are settings in `.env` (see [.env.example](.env.example)).
 
@@ -128,6 +129,15 @@ Run these from the garagecam folder on the Pi:
 3. In **Zero Trust → Access → Applications**, add a **Self-hosted** application for `garagecam.bartucz.com` with an **Allow** policy for your email address(es). This is the login in front of the live view.
 4. In that same application, add two more destinations on `garagecam.bartucz.com`, with paths `m/*` and `twilio/*`, and set them to **public** (no login) as destination overrides. Twilio and the links in texts and emails must reach these without logging in. They are still protected: `/m/` links (pictures and clips) are signed and expire, and `/twilio/` requests must carry Twilio's signature. There is no separate bypass application.
 5. Open `https://garagecam.bartucz.com`, log in, and you should see the live view.
+
+### 4b. Off-site backup (Cloudflare R2, optional)
+
+1. In the Cloudflare dashboard turn on **R2 Object Storage** (it asks for a payment method; the free tier is 10 GB, about 30 days of motion clips for a normal garage).
+2. Create a bucket named `garagecam`. In its **Settings → Object lifecycle rules**, add a rule for all objects: **delete after 30 days**. The Pi never deletes anything in R2; this rule does.
+3. **R2 → Manage API tokens → Create API token**: permission **Object Read & Write**, applied to the `garagecam` bucket only. Put the Access Key ID and Secret Access Key, plus your Cloudflare account ID, in `.env` (`R2_*` settings below).
+4. `.venv/bin/python -m garagecam --check-config` should show `OK    Off-site backup (Cloudflare R2): wrote check/check-config.txt ...`. Restart the service; it uploads anything not yet copied, newest first.
+
+To get a clip back, open the bucket in the dashboard (**R2 → garagecam → Objects**): files are under `clips/` and `snapshots/` with the same date folders and names as on the Pi.
 
 ### 5. Offline alert (Healthchecks.io)
 
@@ -301,6 +311,18 @@ Email is off when `SMTP_HOST` or `ALERT_EMAILS` is blank.
 | `AUTODEPLOY_ROLLBACK` | `true` | Go back to the old version if the new one fails. |
 | `AUTODEPLOY_TEXT_LEVEL` | `2` | Texts about updates: `0` none, `1` failures only, `2` failures and successes. |
 | `AUTODEPLOY_SETTLE_SEC` | `30` | Seconds the services must keep running after a restart to count as working (5 to 600). |
+
+### Off-site backup (Cloudflare R2)
+
+| Setting | Default | What it does |
+|---|---|---|
+| `R2_ACCOUNT_ID` | blank = backup off | Your Cloudflare account ID (32 letters and digits, on the R2 overview page). |
+| `R2_BUCKET` | `garagecam` | Bucket the clips and pictures go to. |
+| `R2_ACCESS_KEY_ID` | blank | Access Key ID of the R2 API token. Needed when `R2_ACCOUNT_ID` is set. |
+| `R2_SECRET_ACCESS_KEY` | blank | Secret Access Key of the R2 API token. Secret: only in `.env`. |
+| `BACKUP_ALERT_MIN` | `30` | Report "Off-site backup" as not working once files have waited this many minutes with every upload failing. |
+
+How long R2 keeps copies is set by the bucket's lifecycle rule (30 days), not by `.env`.
 
 ### Storage, web server and testing
 

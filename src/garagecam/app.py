@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from . import netwatch, sysinfo
 from .alarm import AlarmManager
+from .backup import Backup, make_client
 from .clipjoin import join_clips
 from .camera import Camera, MotionDetector, NoCamera, make_camera
 from .config import Config, alert_channels
@@ -107,11 +108,18 @@ class GarageCam:
         h.add("texts", "Twilio texts")
         if cfg.smtp_host and cfg.alert_emails:
             h.add("email", "Email")
+        if cfg.backup_enabled:
+            h.add("backup", "Off-site backup (Cloudflare R2)")
 
         self.storage, storage_problem = open_storage(cfg)
         if storage_problem:
             h.fail("storage", storage_problem)
         self.storage.on_write = self._storage_wrote
+        self._recording: set[Path] = set()  # clip files being written right now
+        self.backup: Backup | None = None
+        if cfg.backup_enabled:
+            self.backup = Backup(cfg.data_dir, make_client(cfg), busy=lambda: set(self._recording))
+            self.backup.on_result = self._backup_result
         self.notifier = Notifier(cfg, cfg.data_dir)
         self.notifier.on_result = self._texts_result
         self.notifier.mailer.on_result = self._email_result
@@ -279,6 +287,20 @@ class GarageCam:
         else:
             self.health.fail("email", f"mail server refused or unreachable ({explain(err)})")
 
+    def _backup_result(self, ok: bool, reason: str) -> None:
+        """Uploads are retried quietly; the part counts as not working only once files
+        have waited BACKUP_ALERT_MIN with uploads failing the whole time."""
+        b = self.backup
+        if ok:
+            self.health.ok("backup")
+        elif b and b.failing_since is not None and time.time() - b.failing_since >= self.cfg.backup_alert_min * 60:
+            self.health.fail("backup", f"{b.waiting} file(s) not copied off the Pi ({reason})")
+
+    def _backed_up(self, path) -> None:
+        """A clip or picture is finished: copy it off the Pi now."""
+        if self.backup is not None and path is not None:
+            self.backup.done(path)
+
     def _retry_failed(self, now: float) -> None:
         """Try again to open parts that aren't working."""
         if self.sensor is None:
@@ -380,6 +402,8 @@ class GarageCam:
             threading.Thread(target=self._siren_power_loop, name="siren-power", daemon=True).start()
         self.storage.log_event("started", problems=[p.label for p in self.health.problems()])
         threading.Thread(target=self._warn_blank_defaults, name="blank-defaults", daemon=True).start()
+        if self.backup is not None:
+            self.backup.start()
         if self.health.all_ok:
             log.info("garagecam running, all parts working")
         else:
@@ -418,6 +442,8 @@ class GarageCam:
 
     def stop(self) -> None:
         self._stop.set()
+        if self.backup is not None:
+            self.backup.stop()
         self.siren.off()
         self.camera.stop()
         self.siren.close()
@@ -446,7 +472,9 @@ class GarageCam:
         if t.is_alive():
             self.health.fail("camera", f"a picture took longer than {SNAPSHOT_TIMEOUT_SEC} s (camera stuck)")
             return None
-        return box[0] if box else None
+        picture = box[0] if box else None
+        self._backed_up(picture)
+        return picture
 
     # ------------------------------------------------------------------ temperature
 
@@ -578,6 +606,7 @@ class GarageCam:
                 record = ev.first = clip.with_name(clip.stem + "_first" + clip.suffix)
             self.last_motion_text = now
         self._event = ev
+        self._recording = {record}
         self.camera.start_clip(record)
         self.storage.log_event("motion", clip=str(clip.relative_to(self.cfg.data_dir)), alert=alert)
         if alert:
@@ -588,13 +617,19 @@ class GarageCam:
         if (ev and self.motion_active and ev.first and not ev.rest
                 and now - ev.started >= self.cfg.first_clip_sec):
             ev.rest = ev.full.with_name(ev.full.stem + "_rest" + ev.full.suffix)
+            self._recording = {ev.rest}
             self.camera.split_clip(ev.rest)
+            self._backed_up(ev.first)  # the first seconds go off the Pi while the rest records
             self._queue_message(self._first_clip_message, ev)
 
     def _end_clip(self, hit_max: bool = False) -> None:
         self.camera.stop_clip()
         self.motion_active = False
+        recorded, self._recording = self._recording, set()
         ev, self._event = self._event, None
+        if not ev:
+            for path in recorded:  # a clip outside an alert (cooldown or alerts off)
+                self._backed_up(path)
         if ev:
             ev.ended, ev.hit_max = time.time(), hit_max
             self._queue_message(self._full_clip_message, ev)
@@ -645,6 +680,7 @@ class GarageCam:
 
     def _full_clip_message(self, ev: "MotionEvent") -> None:
         clip, label = self._finish_clip(ev)
+        self._backed_up(clip)
         took = _duration(ev.ended - ev.started)
         link = self.notifier.link_for(clip) if clip else None
         if not link:
@@ -701,6 +737,8 @@ class GarageCam:
             if now >= next_prune:
                 next_prune = now + 3600
                 self._run_job("cleanup", self.storage.prune)
+                if self.backup is not None:
+                    self._run_job("backup list cleanup", self.backup.compact)
             self._stop.wait(15)
 
     @staticmethod
@@ -796,6 +834,7 @@ class GarageCam:
             "throttled": sysinfo.throttled(),
             "uptime": sysinfo.uptime_text(),
             "network": self.network_text(),
+            "backup": self.backup.summary() if self.backup is not None else None,
             "disk_free_gb": round(free, 1),
             "disk_total_gb": round(total, 1),
             "high_temp_f": self.cfg.high_temp_f,
@@ -820,6 +859,8 @@ class GarageCam:
         parts.append(f"Disk {s['disk_free_gb']:.0f} of {s['disk_total_gb']:.0f} GB free.")
         if s.get("network"):
             parts.append(s["network"])
+        if s.get("backup"):
+            parts.append(s["backup"])
         if s["cpu_temp_c"] is not None:
             parts.append(f"Pi CPU {s['cpu_temp_c']:.0f}°C.")
         if s["wifi_dbm"] is not None:

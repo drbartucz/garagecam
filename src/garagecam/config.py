@@ -30,7 +30,9 @@ FIELD_FOR = {"ALERT_PHONE_NUMBERS": "alert_numbers", "CALL_PHONE_NUMBERS": "call
 BLANK_MEANS = {"LOW_TEMP_F": "off", "TEMP_I2C_ADDRESS": "auto", "SIREN_FEEDBACK_GPIO": "none",
                "SIREN_SUPPLY_GPIO": "none", "HEALTHCHECK_URL": "off", "PUBLIC_BASE_URL": "off",
                "EMAIL_FROM": "SMTP_USER", "SMTP_HOST": "off (no email)", "ALERT_EMAILS": "off (no email)",
-               "CALL_PHONE_NUMBERS": "same as ALERT_PHONE_NUMBERS"}
+               "CALL_PHONE_NUMBERS": "same as ALERT_PHONE_NUMBERS",
+               "R2_ACCOUNT_ID": "off (no off-site backup)", "R2_ACCESS_KEY_ID": "none",
+               "R2_SECRET_ACCESS_KEY": "none"}
 
 
 def _shown(value) -> str:
@@ -220,6 +222,13 @@ class Config:
     retention_days: int = 30
     min_free_gb: float = 5.0
 
+    # Off-site backup to Cloudflare R2 (blank R2_ACCOUNT_ID = off)
+    r2_account_id: str = ""
+    r2_bucket: str = "garagecam"
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    backup_alert_min: float = 30.0  # files waiting this long with uploads failing = "not working"
+
     # Web
     web_host: str = "127.0.0.1"
     web_port: int = 8080
@@ -227,6 +236,10 @@ class Config:
     simulate: bool = False
     # Settings that were blank in .env, with the default used instead (for the warning email)
     blank_defaults: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def backup_enabled(self) -> bool:
+        return bool(self.r2_account_id and self.r2_access_key_id and self.r2_secret_access_key)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Config":
@@ -314,6 +327,11 @@ class Config:
             data_dir=Path(g("DATA_DIR", "") or ("./data" if simulate else "~/garagecam-data")).expanduser(),
             retention_days=_int(g("RETENTION_DAYS"), 30),
             min_free_gb=_float(g("MIN_FREE_GB"), 5.0),
+            r2_account_id=g("R2_ACCOUNT_ID", "").strip(),
+            r2_bucket=choice("R2_BUCKET", "garagecam"),
+            r2_access_key_id=g("R2_ACCESS_KEY_ID", "").strip(),
+            r2_secret_access_key=g("R2_SECRET_ACCESS_KEY", "").strip(),
+            backup_alert_min=_float(g("BACKUP_ALERT_MIN"), 30.0),
             web_host=choice("WEB_HOST", "127.0.0.1"),
             web_port=_int(g("WEB_PORT"), 8080),
             simulate=simulate,
@@ -349,6 +367,16 @@ class Config:
                 problems.append("SMTP_PASSWORD is required when SMTP_USER is set")
             if not 1 <= self.smtp_port <= 65535:
                 problems.append("SMTP_PORT must be 1 to 65535")
+        r2 = {"R2_ACCOUNT_ID": self.r2_account_id, "R2_ACCESS_KEY_ID": self.r2_access_key_id,
+              "R2_SECRET_ACCESS_KEY": self.r2_secret_access_key}
+        if any(r2.values()) and not all(r2.values()):
+            missing = ", ".join(k for k, v in r2.items() if not v)
+            problems.append(f"Off-site backup needs all of R2_ACCOUNT_ID, R2_ACCESS_KEY_ID and "
+                            f"R2_SECRET_ACCESS_KEY (missing {missing}); leave all three blank to turn it off")
+        if self.r2_account_id and not re.fullmatch(r"[0-9a-f]{32}", self.r2_account_id):
+            problems.append("R2_ACCOUNT_ID must be the 32-character Cloudflare account ID")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", self.r2_bucket):
+            problems.append("R2_BUCKET must be 3-63 lower-case letters, digits or dashes, e.g. garagecam")
         if self.motion_source not in {"camera", "pir", "either", "both"}:
             problems.append("MOTION_SOURCE must be camera, pir, either or both")
         if self.temp_sensor not in {"bme280", "sht31", "sim"}:
@@ -370,7 +398,7 @@ class Config:
         # or inf value would spin a loop, never fire, or never stop.
         for name in ("temp_poll_sec", "rise_window_sec", "rise_rate_f_per_min", "siren_max_sec",
                      "call_repeat_min", "healthcheck_interval_sec", "clip_post_sec", "clip_max_sec",
-                     "media_link_hours", "siren_feedback_sec"):
+                     "media_link_hours", "siren_feedback_sec", "backup_alert_min"):
             value = getattr(self, name)
             if not (isinstance(value, (int, float)) and math.isfinite(value) and value > 0):
                 problems.append(f"{name.upper()} must be a number above 0 (got {value})")
