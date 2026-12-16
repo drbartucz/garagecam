@@ -1,7 +1,9 @@
 """Settings, read from environment variables (usually loaded from .env).
 
 Every setting has a default except the Twilio credentials and phone numbers.
-See .env.example for a commented list.
+A setting left blank (NAME=) uses its default too; Config.blank_defaults lists
+them with the default used, and the app emails that list as a warning (once per
+change). See .env.example for a commented list.
 """
 
 from __future__ import annotations
@@ -20,6 +22,52 @@ EMAIL = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
 
 class ConfigError(ValueError):
     pass
+
+
+# .env names whose Config field isn't simply the lower-case name
+FIELD_FOR = {"ALERT_PHONE_NUMBERS": "alert_numbers", "CALL_PHONE_NUMBERS": "call_numbers"}
+# How a blank default reads in the warning, by setting
+BLANK_MEANS = {"LOW_TEMP_F": "off", "TEMP_I2C_ADDRESS": "auto", "SIREN_FEEDBACK_GPIO": "none",
+               "SIREN_SUPPLY_GPIO": "none", "HEALTHCHECK_URL": "off", "PUBLIC_BASE_URL": "off",
+               "EMAIL_FROM": "SMTP_USER", "SMTP_HOST": "off (no email)", "ALERT_EMAILS": "off (no email)",
+               "CALL_PHONE_NUMBERS": "same as ALERT_PHONE_NUMBERS"}
+
+
+def _shown(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    if isinstance(value, list):
+        return ",".join(value)
+    return str(value)
+
+
+def _blank_default(name: str, value) -> str:
+    """The default a blank setting fell back to, as text for the warning."""
+    if name == "CALL_PHONE_NUMBERS":  # don't spell out the numbers
+        return BLANK_MEANS[name]
+    if name in BLANK_MEANS and value in (None, "", []):
+        return BLANK_MEANS[name]
+    if value is None or value == "" or value == []:
+        return "blank"
+    return _shown(value)
+
+
+def other_service_blank_defaults(env: Mapping[str, str]) -> dict[str, str]:
+    """NETWATCH_* and AUTODEPLOY_* settings (read by their own services) that are blank."""
+    from . import autodeploy, netwatch  # both stdlib only
+    found = {}
+    for prefix, defaults in (("NETWATCH_", netwatch.Settings()), ("AUTODEPLOY_", autodeploy.Settings())):
+        for name, value in env.items():
+            if not name.startswith(prefix) or (value or "").strip():
+                continue
+            attr = name[len(prefix):].lower()
+            if hasattr(defaults, attr):
+                found[name] = _blank_default(name, getattr(defaults, attr))
+    if "NETWATCH_WIFI_CONNECTION" in found:
+        found["NETWATCH_WIFI_CONNECTION"] = "NetworkManager picks"
+    return found
 
 
 def _bool(value: str | None, default: bool) -> bool:
@@ -177,11 +225,22 @@ class Config:
     web_port: int = 8080
 
     simulate: bool = False
+    # Settings that were blank in .env, with the default used instead (for the warning email)
+    blank_defaults: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Config":
         e = dict(os.environ if env is None else env)
-        g = e.get
+        read: list[str] = []
+
+        def g(name: str, default=None):
+            read.append(name)
+            return e.get(name, default)
+
+        def choice(name: str, default: str) -> str:
+            """A text setting; blank or missing = default."""
+            return (g(name) or "").strip() or default
+
         simulate = _bool(g("SIMULATE"), False)
         alert = parse_phone_numbers(g("ALERT_PHONE_NUMBERS"))
         calls = parse_phone_numbers(g("CALL_PHONE_NUMBERS")) or list(alert)
@@ -204,7 +263,7 @@ class Config:
             email_from=g("EMAIL_FROM", "").strip(),
             alert_emails=parse_emails(g("ALERT_EMAILS")),
             email_max_attach_mb=_float(g("EMAIL_MAX_ATTACH_MB"), 10.0),
-            temp_sensor=g("TEMP_SENSOR", "sim" if simulate else "sht31").strip().lower(),
+            temp_sensor=choice("TEMP_SENSOR", "sim" if simulate else "sht31").lower(),
             temp_i2c_address=_int(g("TEMP_I2C_ADDRESS"), None),
             temp_poll_sec=_float(g("TEMP_POLL_SEC"), 2.0),
             high_temp_f=_float(g("HIGH_TEMP_F"), 150.0),
@@ -215,8 +274,8 @@ class Config:
             sensor_fail_count=_int(g("SENSOR_FAIL_COUNT"), 15),
             temp_sensor_remind_hours=_float(g("TEMP_SENSOR_REMIND_HOURS"), 0.0),
             health_text_gap_min=_float(g("HEALTH_TEXT_GAP_MIN"), 15.0),
-            camera=g("CAMERA", "sim" if simulate else "picamera2").strip().lower(),
-            motion_source=g("MOTION_SOURCE", "both").strip().lower(),
+            camera=choice("CAMERA", "sim" if simulate else "picamera2").lower(),
+            motion_source=choice("MOTION_SOURCE", "both").lower(),
             pir_gpio=_int(g("PIR_GPIO"), 17),
             motion_pixel_threshold=_int(g("MOTION_PIXEL_THRESHOLD"), 25),
             motion_area_pct=_float(g("MOTION_AREA_PCT"), 1.0),
@@ -233,7 +292,7 @@ class Config:
             camera_hflip=_bool(g("CAMERA_HFLIP"), False),
             camera_vflip=_bool(g("CAMERA_VFLIP"), False),
             timestamp_overlay=_bool(g("TIMESTAMP_OVERLAY"), True),
-            timestamp_position=g("TIMESTAMP_POSITION", "top-left").strip().lower() or "top-left",
+            timestamp_position=choice("TIMESTAMP_POSITION", "top-left").lower(),
             timestamp_scale=_float(g("TIMESTAMP_SCALE"), 1.0),
             siren_enabled=_bool(g("SIREN_ENABLED"), True),
             siren_gpio=_int(g("SIREN_GPIO"), 27),
@@ -246,8 +305,8 @@ class Config:
             calls_enabled=_bool(g("CALLS_ENABLED"), True),
             call_repeat_min=_float(g("CALL_REPEAT_MIN"), 3.0),
             call_max_rounds=_int(g("CALL_MAX_ROUNDS"), 20),
-            timezone=g("TIMEZONE", "America/Chicago").strip(),
-            daily_check_time=g("DAILY_CHECK_TIME", "12:00").strip(),
+            timezone=choice("TIMEZONE", "America/Chicago"),
+            daily_check_time=choice("DAILY_CHECK_TIME", "12:00"),
             healthcheck_url=g("HEALTHCHECK_URL", "").strip(),
             healthcheck_interval_sec=_float(g("HEALTHCHECK_INTERVAL_SEC"), 300.0),
             netwatch_enabled=_bool(g("NETWATCH_ENABLED"), True),
@@ -255,10 +314,14 @@ class Config:
             data_dir=Path(g("DATA_DIR", "") or ("./data" if simulate else "~/garagecam-data")).expanduser(),
             retention_days=_int(g("RETENTION_DAYS"), 30),
             min_free_gb=_float(g("MIN_FREE_GB"), 5.0),
-            web_host=g("WEB_HOST", "127.0.0.1").strip(),
+            web_host=choice("WEB_HOST", "127.0.0.1"),
             web_port=_int(g("WEB_PORT"), 8080),
             simulate=simulate,
         )
+        for name in read:
+            if name in e and not (e[name] or "").strip():
+                cfg.blank_defaults[name] = _blank_default(name, getattr(cfg, FIELD_FOR.get(name, name.lower())))
+        cfg.blank_defaults.update(other_service_blank_defaults(e))
         cfg.validate()
         return cfg
 

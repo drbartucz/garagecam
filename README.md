@@ -171,6 +171,150 @@ sudo python3 -m garagecam.autodeploy --repo ~/garagecam --status   # last result
 sudo systemctl disable --now garagecam-deploy.timer   # turn it off
 ```
 
+## Settings (.env)
+
+Everything is set in `~/garagecam/.env` on the Pi (copy `.env.example`, which has the same list with comments). A blank or missing setting uses the default below. When garagecam starts, it emails `ALERT_EMAILS` a warning that lists every setting left blank (`NAME=`) in `.env` and the default it's using; you get it again only when that list changes. After editing (`vi ~/garagecam/.env`), restart: `sudo systemctl restart garagecam` (and `garagecam-netwatch` for `NETWATCH_*`; auto-deploy reads its settings fresh each minute). If a value is wrong, garagecam won't start and its log names the setting (`journalctl -u garagecam -n 30`).
+
+Secrets (Twilio token, SMTP token, signing secret) and phone numbers go only in `.env`, which git ignores. Never put them in `.env.example`.
+
+On/off settings accept `true`/`false` (also `1`/`0`, `yes`/`no`, `on`/`off`).
+
+### Texts and calls (Twilio)
+
+| Setting | Default | What it does |
+|---|---|---|
+| `TWILIO_ACCOUNT_SID` | (required) | Account SID from console.twilio.com. |
+| `TWILIO_AUTH_TOKEN` | (required) | Auth token. Secret. |
+| `TWILIO_FROM_NUMBER` | (required) | Your registered Twilio number, E.164 (`+1...`). |
+| `ALERT_PHONE_NUMBERS` | (required) | Who gets texts, comma separated, E.164. |
+| `CALL_PHONE_NUMBERS` | same as `ALERT_PHONE_NUMBERS` | Who gets alarm phone calls. |
+| `DRY_RUN` | `false` (`true` when `SIMULATE=true`) | `true` = log texts, emails and calls instead of sending. The three Twilio settings and `ALERT_PHONE_NUMBERS` are only required when this is `false`. |
+
+### Public address (Cloudflare Tunnel)
+
+| Setting | Default | What it does |
+|---|---|---|
+| `PUBLIC_BASE_URL` | blank | e.g. `https://garagecam.bartucz.com`. Needed for pictures and clip links in texts, the live link, and "press 1" on alarm calls. |
+| `MEDIA_SIGNING_SECRET` | blank | Long random string that signs picture and clip links. Required when `PUBLIC_BASE_URL` is set; `install.sh` makes one. Secret. |
+| `MEDIA_LINK_HOURS` | `72` | How long picture and clip links keep working. |
+
+### Email backup
+
+Email is off when `SMTP_HOST` or `ALERT_EMAILS` is blank.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `SMTP_HOST` | blank | Mail server, e.g. `smtp.protonmail.ch`. |
+| `SMTP_PORT` | `587` | `587` (STARTTLS) or `465` (SSL). |
+| `SMTP_SECURITY` | `ssl` for port 465, otherwise `starttls` | `starttls`, `ssl` or `none`. |
+| `SMTP_USER` | blank | Login. For Proton, a custom-domain address. |
+| `SMTP_PASSWORD` | blank | Required when `SMTP_USER` is set. For Proton, an SMTP token, not your Proton password. Secret. |
+| `EMAIL_FROM` | `SMTP_USER` | From address. |
+| `ALERT_EMAILS` | blank | Who gets emails, comma separated. |
+| `EMAIL_MAX_ATTACH_MB` | `10` | Largest picture to attach; bigger ones are sent as a link. Clips are always links. |
+
+### Temperature
+
+| Setting | Default | What it does |
+|---|---|---|
+| `TEMP_SENSOR` | `sht31` (`sim` when `SIMULATE=true`) | `sht31`, `bme280` or `sim`. |
+| `TEMP_I2C_ADDRESS` | auto | Blank = `0x44` for SHT31, auto-detect `0x77`/`0x76` for BME280. |
+| `TEMP_POLL_SEC` | `2` | Seconds between readings. |
+| `HIGH_TEMP_F` | `150` | Alarm at or above this, always. |
+| `HIGH_TEMP_RESET_F` | `10` | After a high-temperature alarm, it re-arms once the temperature is this many °F below `HIGH_TEMP_F`. |
+| `RISE_RATE_F_PER_MIN` | `15` | Alarm when the temperature rises this fast (°F per minute)... |
+| `RISE_WINDOW_SEC` | `60` | ...measured over this many seconds. |
+| `LOW_TEMP_F` | blank (off) | Freeze warning at or below this, e.g. `35`. |
+| `TEMP_ALERT_LEVEL` | `3` | How temperature alerts reach you: `0` none, `1` text, `2` email, `3` text and email. Doesn't affect the siren or calls. |
+| `SENSOR_FAIL_COUNT` | `15` | Failed reads in a row (about 30 s) before the sensor counts as not working. |
+| `TEMP_SENSOR_REMIND_HOURS` | `0` | Text again every N hours while the sensor stays down. `0` = text once. |
+
+### Motion, camera and clips
+
+| Setting | Default | What it does |
+|---|---|---|
+| `MOTION_SOURCE` | `both` | `camera`, `pir`, `either`, or `both` (camera and PIR must agree: fewest false alarms, but needs the PIR wired). |
+| `PIR_GPIO` | `17` | GPIO (BCM number) for the PIR sensor. |
+| `MOTION_PIXEL_THRESHOLD` | `25` | How much a pixel must change to count. Bigger = less sensitive. |
+| `MOTION_AREA_PCT` | `1.0` | Percent of the picture that must change. Bigger = less sensitive. |
+| `MOTION_ALERT_LEVEL` | `1` | How motion alerts reach you: `0` none (clips still saved), `1` text, `2` email, `3` text and email. |
+| `MOTION_TEXT_COOLDOWN_MIN` | `10` | At most one motion alert per this many minutes. Clips are always saved. |
+| `CLIP_PRE_SEC` | `5` | Seconds of video kept from before the motion. |
+| `CLIP_POST_SEC` | `30` | The clip ends after motion has stopped this long... |
+| `CLIP_MAX_SEC` | `300` | ...or at this length. |
+| `FIRST_CLIP_SEC` | `10` | Length of the short first clip sent as the second alert. `0` = skip that alert. |
+| `CAMERA` | `picamera2` (`sim` when `SIMULATE=true`) | `picamera2` or `sim`. |
+| `VIDEO_WIDTH` | `1280` | Video width in pixels. |
+| `VIDEO_HEIGHT` | `720` | Video height in pixels. |
+| `VIDEO_FPS` | `15` | Frames per second. |
+| `CAMERA_HFLIP` | `false` | Mirror the picture left-right. |
+| `CAMERA_VFLIP` | `false` | Flip the picture upside down. |
+| `TIMESTAMP_OVERLAY` | `true` | Burn the date and time (12-hour, in `TIMEZONE`) into the live view, clips and pictures. |
+| `TIMESTAMP_POSITION` | `top-left` | `top-left`, `top-right`, `bottom-left` or `bottom-right`. |
+| `TIMESTAMP_SCALE` | `1` | Text size, `0.5` to `2`. |
+
+### Siren and alarm calls
+
+| Setting | Default | What it does |
+|---|---|---|
+| `SIREN_ENABLED` | `true` | Sound the siren on a temperature alarm (and allow SIREN by text or the web button). |
+| `SIREN_GPIO` | `27` | GPIO (BCM) driving the siren relay. |
+| `SIREN_ACTIVE_HIGH` | `true` | `false` for relay boards that switch on when the input is low. |
+| `SIREN_MAX_SEC` | `300` | The siren turns itself off after this many seconds. |
+| `SIREN_FEEDBACK_GPIO` | blank (none) | GPIO for the wire from the siren's + terminal, so the Pi can see the siren really gets 12 V. See "Siren feedback wires". |
+| `SIREN_SUPPLY_GPIO` | blank (none) | GPIO for the wire from the 12 V adapter's +, so an unplugged adapter is reported right away. |
+| `SIREN_FEEDBACK_ACTIVE_HIGH` | `true` | For both wires: `true` for resistor dividers (high = powered), `false` for optocouplers (low = powered). |
+| `SIREN_FEEDBACK_SEC` | `1` | Seconds a wire may disagree with the relay before it counts as a fault. |
+| `CALLS_ENABLED` | `true` | Phone `CALL_PHONE_NUMBERS` on a temperature alarm until someone presses 1. |
+| `CALL_REPEAT_MIN` | `3` | Minutes between call rounds. |
+| `CALL_MAX_ROUNDS` | `20` | Most call rounds. |
+
+### Part health, daily check and offline alert
+
+| Setting | Default | What it does |
+|---|---|---|
+| `HEALTH_TEXT_GAP_MIN` | `15` | A part that keeps failing and recovering gets at most one text per this many minutes. |
+| `TIMEZONE` | `America/Chicago` | Time zone for the daily check and timestamps. |
+| `DAILY_CHECK_TIME` | `12:00` | Time of the daily system-check text with a picture (24-hour). |
+| `HEALTHCHECK_URL` | blank (off) | Healthchecks.io ping URL, e.g. `https://hc-ping.com/<uuid>`. |
+| `HEALTHCHECK_INTERVAL_SEC` | `300` | Seconds between pings. |
+
+### WiFi backup (garagecam-netwatch)
+
+| Setting | Default | What it does |
+|---|---|---|
+| `NETWATCH_ENABLED` | `true` | `false` = don't watch the wired link (and no "Wired network" part in texts). |
+| `NETWATCH_INTERFACE` | `eth0` | Wired interface to test. |
+| `NETWATCH_HOSTS` | `1.1.1.1,8.8.8.8` | Internet hosts to ping besides the router. |
+| `NETWATCH_INTERVAL_SEC` | `30` | Seconds between tests (5 to 600). |
+| `NETWATCH_FAILS` | `3` | Misses in a row before WiFi turns on (1 to 100). |
+| `NETWATCH_RECOVER_SEC` | `120` | Seconds the wired link must work before WiFi turns off (0 to 3600). |
+| `NETWATCH_WIFI_CONNECTION` | blank | Saved WiFi to join (from `nmcli connection show`). Blank = NetworkManager picks. |
+| `NETWORK_STATE_FILE` | `/run/garagecam-net/state.json` | Where the main app reads the watchdog's state. Leave as is. |
+
+### Automatic updates (garagecam-deploy.timer)
+
+| Setting | Default | What it does |
+|---|---|---|
+| `AUTODEPLOY_ENABLED` | `true` | `false` = don't update from GitHub. |
+| `AUTODEPLOY_BRANCH` | `main` | Branch to follow. |
+| `AUTODEPLOY_ROLLBACK` | `true` | Go back to the old version if the new one fails. |
+| `AUTODEPLOY_TEXT_LEVEL` | `2` | Texts about updates: `0` none, `1` failures only, `2` failures and successes. |
+| `AUTODEPLOY_SETTLE_SEC` | `30` | Seconds the services must keep running after a restart to count as working (5 to 600). |
+
+### Storage, web server and testing
+
+| Setting | Default | What it does |
+|---|---|---|
+| `DATA_DIR` | `~/garagecam-data` (`./data` when `SIMULATE=true`) | Where clips, pictures and logs go. |
+| `RETENTION_DAYS` | `30` | Delete clips and pictures older than this. |
+| `MIN_FREE_GB` | `5` | Delete the oldest clips early if free space drops below this. |
+| `WEB_HOST` | `127.0.0.1` | Address the web server listens on. Keep `127.0.0.1`: only cloudflared should reach it. |
+| `WEB_PORT` | `8080` | Web server port. |
+| `SIMULATE` | `false` | `true` = fake sensor, camera and GPIO, for trying it on a PC. |
+
+Two more are read from the shell environment, not from `.env`: `LOG_LEVEL` (default `INFO`; `DEBUG` for more detail) and `GARAGECAM_ENV_FILE` (default `.env`; which settings file `python -m garagecam` loads, same as `--env`).
+
 ## Trying it on a PC
 
 ```bash

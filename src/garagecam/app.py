@@ -379,11 +379,42 @@ class GarageCam:
         if self.siren_power is not None or self.siren_supply is not None:
             threading.Thread(target=self._siren_power_loop, name="siren-power", daemon=True).start()
         self.storage.log_event("started", problems=[p.label for p in self.health.problems()])
+        threading.Thread(target=self._warn_blank_defaults, name="blank-defaults", daemon=True).start()
         if self.health.all_ok:
             log.info("garagecam running, all parts working")
         else:
             log.warning("garagecam running WITHOUT: %s",
                         "; ".join(f"{p.label} ({p.reason})" for p in self.health.problems()))
+
+    BLANK_DEFAULTS_FILE = "blank_defaults_warned.txt"
+
+    def _warn_blank_defaults(self) -> None:
+        """Email a warning listing the settings left blank in .env and the default each one
+        uses (Config.blank_defaults). Sent once, and again only when the list changes, so
+        restarts (auto-deploy) don't repeat it. Not sent if email is off or fails (retried
+        at the next start)."""
+        try:
+            blank = self.cfg.blank_defaults
+            marker = self.cfg.data_dir / self.BLANK_DEFAULTS_FILE
+            listed = "\n".join(f"{k} = {v}" for k, v in sorted(blank.items()))
+            if blank:
+                log.warning("Blank in .env, using defaults: %s", listed.replace("\n", "; "))
+            try:
+                warned = marker.read_text(encoding="utf-8").strip()
+            except OSError:
+                warned = ""
+            if warned == listed:
+                return
+            if blank:
+                body = (f"Garage cam settings warning. These {len(blank)} settings are blank in .env, so "
+                        f"their defaults are being used:\n\n{listed}\n\nTo change one, set it in "
+                        f"~/garagecam/.env (vi ~/garagecam/.env), then: sudo systemctl restart garagecam. "
+                        f"You'll get this email again only if the list changes.")
+                if not self.notifier.email(body):
+                    return  # not sent (email off or failed): try again next start
+            marker.write_text(listed + "\n" if listed else "", encoding="utf-8")
+        except Exception:
+            log.exception("Blank-settings warning failed")
 
     def stop(self) -> None:
         self._stop.set()
