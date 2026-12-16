@@ -121,15 +121,21 @@ def test_new_commit_is_pulled_and_both_services_restarted(setup):
     assert (pi / "src/garagecam/app.py").read_text() == "v2\n"
     assert [c[2] for c in fake.ran("systemctl", "restart")] == ["garagecam", "garagecam-netwatch"]
     assert not fake.ran("/".join([str(pi), ".venv/bin/pip"]))  # no requirements change: no pip
-    assert fake.texts == []  # success is quiet by default
+    assert fake.texts == [f'Garage: updated to {sha[:7]} "Better motion". Running fine.']  # level 2 default
     assert d.run_once() == "up_to_date"
 
 
-def test_success_text_when_asked(setup):
-    d, fake = make(setup, text_success=True)
-    sha = push(setup, "src/garagecam/app.py", "v2\n", "Better motion")
+@pytest.mark.parametrize("level,texts_on_success,texts_on_failure", [(0, 0, 0), (1, 0, 1), (2, 1, 1)])
+def test_text_level(setup, level, texts_on_success, texts_on_failure):
+    fake = Fake()
+    fake.smoke_fails_on = "broken"
+    d, fake = make(setup, fake=fake, text_level=level)
+    push(setup, "src/garagecam/app.py", "v2\n", "good")
     assert d.run_once() == "deployed"
-    assert fake.texts == [f'Garage: updated to {sha[:7]} "Better motion". Running fine.']
+    assert len(fake.texts) == texts_on_success
+    push(setup, "src/garagecam/app.py", "broken\n", "bad")
+    assert d.run_once() == "rolled_back"
+    assert len(fake.texts) == texts_on_success + texts_on_failure
 
 
 def test_netwatch_not_installed_only_garagecam_restarts(setup):
@@ -298,16 +304,17 @@ def test_state_file_records_result(setup):
 def test_settings_from_env(tmp_path):
     f = tmp_path / ".env"
     f.write_text("AUTODEPLOY_ENABLED=false\nAUTODEPLOY_BRANCH=dev\nAUTODEPLOY_ROLLBACK=no\n"
-                 "AUTODEPLOY_TEXT_SUCCESS=yes\nAUTODEPLOY_SETTLE_SEC=45\nWEB_PORT=9000\n")
+                 "AUTODEPLOY_TEXT_LEVEL=1\nAUTODEPLOY_SETTLE_SEC=45\nWEB_PORT=9000\n")
     s = Settings.from_env(read_env_file(f))
-    assert (s.enabled, s.branch, s.rollback, s.text_success, s.settle_sec, s.web_port) == \
-        (False, "dev", False, True, 45.0, 9000)
+    assert (s.enabled, s.branch, s.rollback, s.text_level, s.settle_sec, s.web_port) == \
+        (False, "dev", False, 1, 45.0, 9000)
     d = Settings.from_env({})
-    assert (d.enabled, d.branch, d.rollback, d.text_success, d.settle_sec) == (True, "main", True, False, 30.0)
+    assert (d.enabled, d.branch, d.rollback, d.text_level, d.settle_sec) == (True, "main", True, 2, 30.0)
 
 
 @pytest.mark.parametrize("env", [{"AUTODEPLOY_BRANCH": "-x"}, {"AUTODEPLOY_BRANCH": "a..b"},
-                                 {"AUTODEPLOY_SETTLE_SEC": "1"}])
+                                 {"AUTODEPLOY_SETTLE_SEC": "1"}, {"AUTODEPLOY_TEXT_LEVEL": "3"},
+                                 {"AUTODEPLOY_TEXT_LEVEL": "yes"}])
 def test_bad_settings_refused(env):
     with pytest.raises(ValueError):
         Settings.from_env(env)

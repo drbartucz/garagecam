@@ -14,9 +14,10 @@ stops there, quietly, when the Pi already has it. When there's a new commit it:
   6. restarts garagecam (and garagecam-netwatch, if enabled) and checks they are
      still running AUTODEPLOY_SETTLE_SEC later.
 
-If any step fails it texts the alert numbers (and emails, like every text) with
-the commit and the reason, and by default rolls back to the commit that was
-running before. A commit that failed is not tried again until there's a newer
+It texts the alert numbers (and emails, like every text) after each update, by
+AUTODEPLOY_TEXT_LEVEL: 0 none, 1 failures only, 2 failures and successes. A
+failure text gives the commit and the reason. On a failure it rolls back to the
+commit that was running before (unless AUTODEPLOY_ROLLBACK=false). A commit that failed is not tried again until there's a newer
 one (or you run with --retry).
 
 Runs as root (to restart services) from the system python3, standard library
@@ -69,7 +70,7 @@ class Settings:
     enabled: bool = True
     branch: str = "main"
     rollback: bool = True
-    text_success: bool = False
+    text_level: int = 2  # 0 no messages, 1 failures only, 2 failures and successes
     settle_sec: float = 30.0
     web_port: int = 8080
 
@@ -85,8 +86,11 @@ class Settings:
             s.branch = get("AUTODEPLOY_BRANCH")
         if get("AUTODEPLOY_ROLLBACK"):
             s.rollback = _truthy(get("AUTODEPLOY_ROLLBACK"))
-        if get("AUTODEPLOY_TEXT_SUCCESS"):
-            s.text_success = _truthy(get("AUTODEPLOY_TEXT_SUCCESS"))
+        if get("AUTODEPLOY_TEXT_LEVEL"):
+            try:
+                s.text_level = int(get("AUTODEPLOY_TEXT_LEVEL"))
+            except ValueError:
+                s.text_level = -1
         if get("AUTODEPLOY_SETTLE_SEC"):
             s.settle_sec = float(get("AUTODEPLOY_SETTLE_SEC"))
         if get("WEB_PORT"):
@@ -94,6 +98,8 @@ class Settings:
         problems = []
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}", s.branch) or ".." in s.branch:
             problems.append(f"AUTODEPLOY_BRANCH {s.branch!r} isn't a branch name")
+        if s.text_level not in (0, 1, 2):
+            problems.append("AUTODEPLOY_TEXT_LEVEL must be 0 (no messages), 1 (failures only) or 2 (both)")
         if not 5 <= s.settle_sec <= 600:
             problems.append("AUTODEPLOY_SETTLE_SEC must be 5-600")
         if problems:
@@ -383,7 +389,7 @@ class Deployer:
         state.update(deployed=remote, deployed_at=time.time(), last_error=None)
         self.save_state(state)
         log.info("Deployed %s %s", _short(remote), subject)
-        if self.s.text_success:
+        if self.s.text_level >= 2:
             self.text(f"Garage: updated to {_short(remote)} \"{subject}\". Running fine.")
         return "deployed"
 
@@ -422,7 +428,8 @@ class Deployer:
         state.update(failed=remote, last_error=msg, failed_at=time.time())
         state.pop("postponed", None)
         self.save_state(state)
-        self.text(msg)
+        if self.s.text_level >= 1:
+            self.text(msg)
         return result
 
 
