@@ -319,3 +319,28 @@ def test_deploy_units_are_well_formed():
     assert "Type=oneshot" in svc and "-m garagecam.autodeploy --repo __REPO__" in svc
     timer = (root / "garagecam-deploy.timer").read_text()
     assert "OnUnitInactiveSec=1min" in timer and "WantedBy=timers.target" in timer
+
+
+def test_real_runner_runs_as_the_owner_without_runuser(tmp_path, monkeypatch):
+    import os
+    import pwd as pwdmod
+    import garagecam.autodeploy as ad
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen.update(kw, cmd=cmd)
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    monkeypatch.setattr(ad.subprocess, "run", fake_run)
+    me = pwdmod.getpwuid(os.getuid()).pw_name
+    other = next((p for p in pwdmod.getpwall() if p.pw_name != me), None)
+    if other is None:
+        pytest.skip("needs a second user")
+    run = ad.make_runner(other.pw_name)
+    assert run(["git", "status"], as_owner=True).out == "ok"
+    assert seen["cmd"] == ["git", "status"]  # no runuser/su in front
+    assert seen["user"] == other.pw_uid and seen["group"] == other.pw_gid
+    assert seen["env"]["HOME"] == other.pw_dir and seen["env"]["GIT_TERMINAL_PROMPT"] == "0"
+    seen.clear()
+    run(["systemctl", "restart", "garagecam"])  # root commands stay root
+    assert seen["cmd"] == ["systemctl", "restart", "garagecam"] and "user" not in seen

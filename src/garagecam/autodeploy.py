@@ -20,7 +20,8 @@ running before. A commit that failed is not tried again until there's a newer
 one (or you run with --retry).
 
 Runs as root (to restart services) from the system python3, standard library
-only: don't import other garagecam modules. git and pip run as the repo's owner.
+only: don't import other garagecam modules. git and pip run as the repo's owner
+(the child process switches user itself, so no PAM session lines in the journal).
 
     sudo python3 -m garagecam.autodeploy --repo /home/jbartucz/garagecam
     sudo python3 -m garagecam.autodeploy --repo ... --retry   (try a failed commit again)
@@ -142,14 +143,20 @@ def make_runner(owner: str) -> Runner:
     as_owner runs the command as the repo's owner (git and pip must not write
     root-owned files into the repo or its venv)."""
     me = pwd.getpwuid(os.getuid()).pw_name
+    pw = pwd.getpwnam(owner)
+    # Switch user in the child directly (not runuser/su): no PAM session, so the
+    # journal doesn't get "session opened/closed" lines every minute.
+    as_user = dict(user=pw.pw_uid, group=pw.pw_gid, extra_groups=os.getgrouplist(owner, pw.pw_gid))
+    owner_env = {"HOME": pw.pw_dir, "USER": owner, "LOGNAME": owner}
 
     def run(args: list[str], as_owner: bool = False, timeout: float = 120, cwd: Path | None = None) -> Result:
-        cmd = list(args)
-        if as_owner and me != owner:
-            cmd = ["runuser", "-u", owner, "--"] + cmd
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
+        extra = {}
+        if as_owner and me != owner:
+            env.update(owner_env)
+            extra = as_user
         try:
-            p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+            p = subprocess.run(list(args), cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout, **extra)
         except subprocess.TimeoutExpired:
             return Result(124, f"timed out after {timeout:g} s")
         except OSError as err:
