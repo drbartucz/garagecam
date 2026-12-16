@@ -33,6 +33,7 @@ On the Pi: `bash scripts/install.sh` once, then `sudo systemctl restart garageca
 - `health.py` – `Health`: per-part working/not-working status and the fail/fix texts; `explain()` turns hardware errors into plain reasons.
 - `checks.py` – command line options (`--check-config`, `--read-sensors`, `--test-text`, `--test-email`, `--text`, `--daily-check`), without building the whole app.
 - `netwatch.py` – network watchdog, its own root systemd unit (`deploy/garagecam-netwatch.service`, system python3, stdlib only: don't import other garagecam modules). Pings router + `NETWATCH_HOSTS` over eth0; `Watch` is the pure switch logic (WiFi radio on after `NETWATCH_FAILS` misses, off after `NETWATCH_RECOVER_SEC` working). Writes `/run/garagecam-net/state.json`; the app reads it as the "network" part (`GarageCam._check_network`, off with `SIMULATE`).
+- `autodeploy.py` – auto-deploy, run once a minute by `deploy/garagecam-deploy.timer` (root oneshot, system python3, stdlib only: don't import other garagecam modules). `git ls-remote`; on a new commit: wait if alarm/siren (app's `/api/status`), refuse on edited tracked files or Pi-only commits, fast-forward, pip if `requirements.txt`/`pyproject.toml` changed, rewrite installed units if `deploy/` changed, smoke test (imports + `Config.from_env()`), restart enabled `garagecam`/`garagecam-netwatch`, check still up after `AUTODEPLOY_SETTLE_SEC`. On failure: text via `python -m garagecam --text`, roll back (`AUTODEPLOY_ROLLBACK`), remember the failed commit in `/var/lib/garagecam-deploy/state.json`. git/pip run as the repo owner via `runuser`.
 - `app.py` – `GarageCam` wires it all and runs the temperature, motion and schedule threads. Each hardware part is opened in `_open_*`, retried from the schedule loop, and reported through `self.health`.
 - `web.py` – Flask routes. `/m/` and `/twilio/` are public (Cloudflare Access bypass) and must stay protected by signature checks; everything else sits behind Cloudflare Access.
 
@@ -55,6 +56,8 @@ Code work only; hands-on setup steps live in John's Todoist, not here. Update th
 
 WiFi backup (2026-12-16): 157 tests, adding the switch logic (3 misses in a row, a success resets, 2 minutes working before switching back, WiFi left on by a reboot or turned off mid-outage), .env parsing and refused settings (a host or interface starting with `-`), router-or-internet probing over eth0 with the last router remembered, the service switching with fake `ip`/`ping`/`nmcli` and writing the state file, reconnect requests when WiFi isn't joined or eth0 has no address, the app's one text each way, missing or stale watchdog, the daily check's network line, and `--check-config`.
 
+Auto-deploy (2026-12-16): 180 tests, adding (with real git against a local "GitHub") nothing new does only ls-remote, a new commit pulled and both services restarted, netwatch not installed, pip only when requirements change, units rewritten only if installed, code that won't load rolled back before any restart, a crash loop after restart rolled back, rollback off, rollback that also fails, failed commit not retried (or texted) until a newer push or `--retry`, waiting during an alarm or siren, edits and Pi-only commits never overwritten, `.env` untouched, GitHub unreachable is quiet, settings.
+
 **Verified on the Pi (2026-12-13):** test email through smtp.protonmail.ch, motion email and clip-link email, and three-stage motion alerts with working links.
 
 **Not yet run on real hardware:**
@@ -66,6 +69,7 @@ WiFi backup (2026-12-16): 157 tests, adding the switch logic (3 misses in a row,
 - Motion tuning (`MOTION_PIXEL_THRESHOLD`, `MOTION_AREA_PCT`) with the IR light at night, and PIR + camera agreement timing (2 s window).
 - SHT31/BME280 reads through Blinka; siren relay and PIR through gpiozero on Bookworm/Trixie.
 - Live Twilio: MMS picture fetch through the tunnel and Access bypass, call TwiML and the `/twilio/ack` signature check behind Cloudflare, `/twilio/sms` replies (OK, SIREN, OFF) and the TwiML `<Message>` help replies.
+- Auto-deploy on the Pi: the timer, `runuser` git/pip as jbartucz, `git ls-remote` without a password prompt, restart + NRestarts check with the real services, rollback, the failure text.
 - `scripts/install.sh` and the systemd unit on a fresh Pi OS (the unit no longer waits for /mnt/ssd; data is in `~/garagecam-data`).
 
 **Known gaps / ideas:**

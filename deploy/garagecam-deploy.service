@@ -1,0 +1,17 @@
+# Installed by scripts/install.sh, which fills in __REPO__. Started once a
+# minute by garagecam-deploy.timer: if GitHub's main has a new commit, pull it,
+# reinstall if needed, restart garagecam (and garagecam-netwatch) and roll back
+# with a text if it won't run. Runs as root to restart services; git and pip run
+# as the repo's owner. Settings: AUTODEPLOY_* in the .env.
+[Unit]
+Description=garagecam auto-deploy (update from GitHub when main changes)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=__REPO__/src
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m garagecam.autodeploy --repo __REPO__
+StateDirectory=garagecam-deploy
+TimeoutStartSec=20min

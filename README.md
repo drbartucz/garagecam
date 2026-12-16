@@ -156,6 +156,21 @@ python3 -m garagecam.netwatch --status --state-file /run/garagecam-net/state.jso
 
 To test it, unplug the Ethernet cable at the Pi: within about 90 seconds WiFi comes on and you get a text. Plug it back in: about 2 minutes later WiFi turns off and you get a "working again" text. If you turn WiFi on by hand while Ethernet works, the watchdog turns it off again after 2 minutes; stop it first (`sudo systemctl stop garagecam-netwatch`). While the Pi is on the WiFi backup, the Healthchecks.io ping reports "fail" like any other part that isn't working.
 
+### 8. Automatic updates from GitHub
+
+`install.sh` also turns on `garagecam-deploy.timer`. Once a minute it asks GitHub which commit `main` is on (one small request). After you `git push` from your PC, within about a minute the Pi pulls the new commit, runs `pip install` if `requirements.txt` or `pyproject.toml` changed, updates the installed systemd units if `deploy/` changed, checks that the new code loads and the `.env` is valid, and restarts `garagecam` and `garagecam-netwatch`. If they aren't still running 30 seconds later (or anything before that fails), it goes back to the version that was running, restarts that, and texts you the commit and the reason. A commit that failed isn't tried again until you push a newer one.
+
+It waits while an alarm is active or the siren is on. It never overwrites changes made on the Pi: if a tracked file was edited there, or the Pi has commits that aren't on GitHub, it texts you and does nothing. The `.env` and `.venv` aren't tracked, so they're never touched.
+
+`git ls-remote origin main` must work on the Pi as your user without asking for a password (true for a public repo; a private one needs a deploy key or saved token). Settings are `AUTODEPLOY_*` in the `.env`.
+
+```bash
+systemctl list-timers garagecam-deploy.timer        # when it last ran and runs next
+journalctl -u garagecam-deploy --since today          # what it did
+sudo python3 -m garagecam.autodeploy --repo ~/garagecam --status   # last result (from ~/garagecam/src)
+sudo systemctl disable --now garagecam-deploy.timer   # turn it off
+```
+
 ## Trying it on a PC
 
 ```bash
@@ -182,7 +197,7 @@ To run it with a fake sensor and camera, make a `.env` with `SIMULATE=true` and 
 ```
 src/garagecam/   the service (see CLAUDE.md for a map)
 tests/           pytest tests, no hardware needed
-deploy/          systemd units (garagecam, garagecam-netwatch)
+deploy/          systemd units (garagecam, garagecam-netwatch, garagecam-deploy + timer)
 scripts/         install.sh for the Pi
 .env.example     every setting, with defaults
 ```

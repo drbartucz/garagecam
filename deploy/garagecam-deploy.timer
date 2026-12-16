@@ -1,0 +1,12 @@
+# Installed by scripts/install.sh. Checks GitHub for a new commit once a minute.
+# Turn off with: sudo systemctl disable --now garagecam-deploy.timer
+[Unit]
+Description=Check GitHub for a new garagecam commit every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
