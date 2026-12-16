@@ -163,6 +163,10 @@ class Config:
     healthcheck_url: str = ""
     healthcheck_interval_sec: float = 300.0
 
+    # Network watchdog (garagecam-netwatch service): WiFi backup when the wired link fails
+    netwatch_enabled: bool = True
+    network_state_file: Path = Path("/run/garagecam-net/state.json")
+
     # Storage
     data_dir: Path = Path("~/garagecam-data").expanduser()
     retention_days: int = 30
@@ -246,6 +250,8 @@ class Config:
             daily_check_time=g("DAILY_CHECK_TIME", "12:00").strip(),
             healthcheck_url=g("HEALTHCHECK_URL", "").strip(),
             healthcheck_interval_sec=_float(g("HEALTHCHECK_INTERVAL_SEC"), 300.0),
+            netwatch_enabled=_bool(g("NETWATCH_ENABLED"), True),
+            network_state_file=Path(g("NETWORK_STATE_FILE", "").strip() or "/run/garagecam-net/state.json"),
             data_dir=Path(g("DATA_DIR", "") or ("./data" if simulate else "~/garagecam-data")).expanduser(),
             retention_days=_int(g("RETENTION_DAYS"), 30),
             min_free_gb=_float(g("MIN_FREE_GB"), 5.0),

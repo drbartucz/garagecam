@@ -8,6 +8,7 @@ Monitor the temperature and camera in a detached garage with a Raspberry Pi 4B.
 - **Remote siren.** If a motion picture shows someone who shouldn't be there, reply `SIREN` to any garage text, or press **Sound siren** on the live view page. Reply `OFF` (or press **Stop siren**) to silence it; it shuts off by itself 5 minutes after it started (`SIREN_MAX_SEC`); more SIREN replies don't make it run longer, and the 3-second **Test siren** button does nothing while the siren is sounding. Everyone on the alert list gets a text saying who turned it on or off.
 - **Email backup.** Alerts go by email as their alert level says (temperature by default; motion only at level 2 or 3), and every other text except the daily check, such as siren and part health, is also emailed (picture attached) through any SMTP account, Proton Mail by default. Email is a status like the other parts: if the mail server stops taking emails you get a text.
 - **Daily check.** At **12:00 noon Central** every day you get a text with a picture, the temperature, the 24-hour low and high, motion count, disk space, WiFi signal and Pi health. If Twilio doesn't accept it for a number, it tries that number again up to 3 times, 10 minutes apart; numbers that already got it aren't texted twice. It is emailed only if Twilio doesn't accept the first try for some number.
+- **WiFi backup.** The Pi runs on Ethernet through the UniFi bridge with its WiFi off. A small watchdog service pings the router and the internet over Ethernet every 30 seconds; after 3 misses in a row it turns the Pi's WiFi on, and once Ethernet has worked again for 2 minutes it turns WiFi off. You get one text when it moves to WiFi and one when it's back on wired, and the noon check says which it's on.
 - **Offline alert.** The Pi checks in with [Healthchecks.io](https://healthchecks.io) every 5 minutes. If power or WiFi goes out, Healthchecks.io alerts you, because the Pi can't.
 - **Live view.** A live camera page at `https://garagecam.bartucz.com`, behind a Cloudflare login, through a Cloudflare Tunnel. No router ports are opened.
 - **30 days** of clips, pictures, temperature logs and events are kept on the Pi's USB boot drive, in `~/garagecam-data`.
@@ -90,7 +91,7 @@ What it reports, as a part-health text (once when it fails, once when it's fixed
    git clone https://github.com/drbartucz/garagecam.git && cd garagecam
    bash scripts/install.sh
    ```
-4. Check the hardware: `rpicam-hello --list-cameras` should list the camera, and `i2cdetect -y 1` should show `44` (SHT31) or `76`/`77` (BME280). Then `.venv/bin/python -m garagecam --check-config` tries each part (storage, temperature sensor, camera, PIR, siren relay, Twilio) and prints OK or FAIL with the reason for each. Stop the service first (`sudo systemctl stop garagecam`), since it holds the camera and the GPIO pins.
+4. Check the hardware: `rpicam-hello --list-cameras` should list the camera, and `i2cdetect -y 1` should show `44` (SHT31) or `76`/`77` (BME280). Then `.venv/bin/python -m garagecam --check-config` tries each part (storage, temperature sensor, camera, PIR, siren relay, wired network, Twilio) and prints OK or FAIL with the reason for each. Stop the service first (`sudo systemctl stop garagecam`), since it holds the camera and the GPIO pins.
 
 ### 2. Email backup (optional)
 
@@ -143,6 +144,18 @@ journalctl -u garagecam -f
 
 Then test it from the web page (Test siren, Send test text, Send daily check now). To test the heat alarm, warm the sensor with a hair dryer: the 15°F per minute rule should trip in about a minute.
 
+### 7. WiFi backup
+
+`install.sh` also installs and starts `garagecam-netwatch`. It needs the house WiFi saved on the Pi (Imager's WiFi setting saves it as `preconfigured`); check with `nmcli -f NAME,TYPE,AUTOCONNECT connection show`. If you have more than one saved WiFi, put the one to use in `NETWATCH_WIFI_CONNECTION`.
+
+```bash
+systemctl status garagecam-netwatch
+journalctl -u garagecam-netwatch -f
+python3 -m garagecam.netwatch --status --state-file /run/garagecam-net/state.json   # from ~/garagecam/src
+```
+
+To test it, unplug the Ethernet cable at the Pi: within about 90 seconds WiFi comes on and you get a text. Plug it back in: about 2 minutes later WiFi turns off and you get a "working again" text. If you turn WiFi on by hand while Ethernet works, the watchdog turns it off again after 2 minutes; stop it first (`sudo systemctl stop garagecam-netwatch`). While the Pi is on the WiFi backup, the Healthchecks.io ping reports "fail" like any other part that isn't working.
+
 ## Trying it on a PC
 
 ```bash
@@ -160,6 +173,7 @@ To run it with a fake sensor and camera, make a `.env` with `SIMULATE=true` and 
 - **Both escalate:** text with picture, siren (shuts off by itself after 5 minutes), and calls to everyone every 3 minutes for up to 20 rounds until acknowledged.
 - **Sensor failure:** 15 failed reads in a row (30 seconds) counts as not working, since a fire can also melt the sensor wire (see below).
 - **Parts that aren't working:** the service never stops because a part is missing or broken. The temperature sensor, camera, PIR, siren relay, storage, Twilio texts and email (when set up) each have a status. One that can't start or stops working is logged in plain words, retried every minute (camera every 5 minutes), and you get one text when it fails and one when it works again (at most one per part per `HEALTH_TEXT_GAP_MIN`, 15 minutes). The noon check and the web page list what isn't working. With `MOTION_SOURCE=both` or `either`, if the camera or the PIR is down the other one is used alone. If `DATA_DIR` can't be used, files go to a temporary folder until it's fixed and the service is restarted.
+- **WiFi backup:** wired counts as working when the router *or* an internet host (`NETWATCH_HOSTS`) answers a ping sent over `eth0` only. If the router answers but the internet doesn't, that's an internet outage that WiFi (through the same router) can't fix, so it stays on wired. NetworkManager gives WiFi a lower priority than Ethernet, so traffic moves back to Ethernet as soon as it works, even before WiFi is turned off.
 - **Motion:** the camera compares each frame to the one before. More than 1% of the picture changing counts, and whole-picture changes such as lights switching on are ignored. By default the PIR sensor must also see motion within the same 2 seconds. Set `MOTION_SOURCE=camera` to run without a PIR.
 - **Date and time on the picture:** the live view, saved clips and every picture (including the ones sent by text and the noon check) show the date and time in 12-hour form with AM/PM, in `TIMEZONE` (Central by default), for example `Wed Dec 16, 2026  11:24:49 PM CST`. It sits in the top-left corner on a black box; motion detection ignores that box. Change it with `TIMESTAMP_POSITION`, `TIMESTAMP_SCALE` or turn it off with `TIMESTAMP_OVERLAY=false`.
 
@@ -168,7 +182,7 @@ To run it with a fake sensor and camera, make a `.env` with `SIMULATE=true` and 
 ```
 src/garagecam/   the service (see CLAUDE.md for a map)
 tests/           pytest tests, no hardware needed
-deploy/          systemd unit
+deploy/          systemd units (garagecam, garagecam-netwatch)
 scripts/         install.sh for the Pi
 .env.example     every setting, with defaults
 ```

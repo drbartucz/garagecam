@@ -33,8 +33,13 @@ fi
 echo "== systemd service"
 sed "s|__REPO__|$REPO|g; s|__USER__|$RUN_AS|g" deploy/garagecam.service \
   | sudo tee /etc/systemd/system/garagecam.service > /dev/null
+sed "s|__REPO__|$REPO|g" deploy/garagecam-netwatch.service \
+  | sudo tee /etc/systemd/system/garagecam-netwatch.service > /dev/null
 sudo systemctl daemon-reload
 sudo systemctl enable garagecam
+# The network watchdog only acts when the wired link fails, so it's safe to start now.
+sudo systemctl enable garagecam-netwatch
+sudo systemctl restart garagecam-netwatch
 
 cat <<MSG
 

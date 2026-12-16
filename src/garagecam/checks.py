@@ -12,6 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import netwatch
 from .camera import make_camera
 from .config import Config
 from .gpio import PIR, Siren, SirenPower, SupplyPower
@@ -100,6 +101,20 @@ def _siren_supply(cfg: Config) -> str:
     return f"GPIO{cfg.siren_supply_gpio} shows 12 V from the adapter"
 
 
+def _network(cfg: Config) -> str:
+    st = netwatch.read_state(cfg.network_state_file)
+    if st is None:
+        raise RuntimeError("the network watchdog isn't running: sudo systemctl status garagecam-netwatch")
+    age = time.time() - float(st.get("updated", 0))
+    if age > max(180, 3 * float(st.get("interval_sec", 30))):
+        raise RuntimeError(f"the network watchdog last checked {age / 60:.0f} min ago: "
+                           "sudo systemctl status garagecam-netwatch")
+    if st.get("mode") == "wifi":
+        conn = st.get("wifi_connection")
+        raise RuntimeError(f"on the WiFi backup ({conn})" if conn else "wired down and WiFi backup not connected")
+    return f"wired ({st.get('detail', '')})"
+
+
 def _twilio(cfg: Config) -> str:
     if cfg.dry_run:
         return "DRY_RUN is on: texts are only logged, credentials not checked"
@@ -128,6 +143,8 @@ def check_parts(cfg: Config, out=print) -> int:
             checks.append(("Siren power (feedback wire)", "siren_power", _siren_power))
         if cfg.siren_supply_gpio is not None:
             checks.append(("Siren 12 V adapter", "siren_supply", _siren_supply))
+    if cfg.netwatch_enabled and not cfg.simulate:
+        checks.append(("Wired network (UniFi bridge)", "network", _network))
     checks.append(("Twilio", "twilio", _twilio))
     if Mailer(cfg).enabled:
         checks.append(("Email", "email", _email))
@@ -358,6 +375,8 @@ def send_daily_check(cfg: Config, out=print) -> int:
                 gc.minute_temps.append((reading.ts, reading.temp_f))
             except Exception as err:
                 gc.health.fail("temp", explain(err))
+        if gc.watch_network:
+            gc._check_network(time.time())
         text = gc.daily_text(gc.status())
         picture = gc.snapshot("daily")
         queued = gc.deliver_daily(text, picture, list(cfg.alert_numbers))

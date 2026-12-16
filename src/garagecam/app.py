@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import sysinfo
+from . import netwatch, sysinfo
 from .alarm import AlarmManager
 from .clipjoin import join_clips
 from .camera import Camera, MotionDetector, NoCamera, make_camera
@@ -33,6 +33,7 @@ CAMERA_FAIL_COUNT = 10  # motion loop errors in a row before the camera counts a
 SNAPSHOT_TIMEOUT_SEC = 10  # a text waits at most this long for its picture
 DAILY_RETRIES = 3  # extra tries for numbers Twilio didn't accept, DAILY_RETRY_MIN apart
 DAILY_RETRY_MIN = 10
+NETWATCH_GRACE_SEC = 180  # after start, how long the watchdog's state file may be missing
 FALLBACK_DATA_DIR = Path(tempfile.gettempdir()) / "garagecam-data"
 
 
@@ -98,6 +99,10 @@ class GarageCam:
             if cfg.siren_supply_gpio is not None:
                 h.add("siren_supply", "Siren 12 V adapter")
         h.add("storage", "Storage")
+        self.watch_network = cfg.netwatch_enabled and not cfg.simulate
+        if self.watch_network:
+            h.add("network", "Wired network (UniFi bridge)")
+        self.network: dict | None = None  # last state read from the network watchdog
         h.add("texts", "Twilio texts")
         if cfg.smtp_host and cfg.alert_emails:
             h.add("email", "Email")
@@ -283,6 +288,43 @@ class GarageCam:
             self._next_camera_retry = now + CAMERA_RETRY_SEC
             log.info("Trying to reopen the camera")
             self._open_camera(start=True)
+
+    def _check_network(self, now: float) -> None:
+        """Read the network watchdog's state: on the WiFi backup counts as the wired
+        network not working, so you get one text when it switches and one when it's back."""
+        st = netwatch.read_state(self.cfg.network_state_file)
+        self.network = st
+        if st is None:
+            if now - self.started >= NETWATCH_GRACE_SEC:
+                self.health.fail("network", "can't tell: the network watchdog (garagecam-netwatch) isn't running")
+            return
+        try:
+            age = now - float(st.get("updated", 0))
+            stale_after = max(NETWATCH_GRACE_SEC, 3 * float(st.get("interval_sec", 30)))
+        except (TypeError, ValueError):
+            age, stale_after = float("inf"), 0
+        if age > stale_after:
+            self.health.fail("network", "can't tell: the network watchdog (garagecam-netwatch) stopped updating")
+        elif st.get("mode") == "wifi":
+            if st.get("wifi_connection"):
+                self.health.fail("network", "Ethernet can't reach the router or internet; using the WiFi backup")
+            else:
+                self.health.fail("network", "Ethernet can't reach the router or internet, and the WiFi backup "
+                                            "hasn't connected yet")
+        else:
+            self.health.ok("network")
+
+    def network_text(self) -> str | None:
+        """'Network: wired.' or 'Network: WiFi backup (signal 70%).' for the daily check."""
+        st = self.network
+        if not self.watch_network or not st:
+            return None
+        if st.get("mode") == "wifi":
+            if not st.get("wifi_connection"):
+                return "Network: wired down, WiFi backup not connected."
+            sig = st.get("wifi_signal")
+            return "Network: WiFi backup" + (f" (signal {sig}%)." if isinstance(sig, int) else ".")
+        return "Network: wired."
 
     def _fmt_time(self, ts: float) -> str:
         t = datetime.fromtimestamp(ts, self.tz)
@@ -598,6 +640,8 @@ class GarageCam:
             if now >= next_retry:
                 next_retry = now + RETRY_SEC
                 self._run_job("part retry", self._retry_failed, now)
+            if self.watch_network:
+                self._run_job("network", self._check_network, now)
             self._run_job("part health text", self.flush_health)
             self._run_job("daily check", self._daily_check_tick, datetime.now(self.tz))
             if now >= next_prune:
@@ -697,6 +741,7 @@ class GarageCam:
             "wifi_dbm": sysinfo.wifi_dbm(),
             "throttled": sysinfo.throttled(),
             "uptime": sysinfo.uptime_text(),
+            "network": self.network_text(),
             "disk_free_gb": round(free, 1),
             "disk_total_gb": round(total, 1),
             "high_temp_f": self.cfg.high_temp_f,
@@ -719,6 +764,8 @@ class GarageCam:
             parts.append(f"Humidity {s['humidity']:.0f}%.")
         parts.append(f"Motion events 24h: {s['motion_events_24h']}.")
         parts.append(f"Disk {s['disk_free_gb']:.0f} of {s['disk_total_gb']:.0f} GB free.")
+        if s.get("network"):
+            parts.append(s["network"])
         if s["cpu_temp_c"] is not None:
             parts.append(f"Pi CPU {s['cpu_temp_c']:.0f}°C.")
         if s["wifi_dbm"] is not None:
