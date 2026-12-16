@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 from xml.sax.saxutils import escape
 
+from .config import alert_channels
 from .mailer import Mailer
 
 log = logging.getLogger(__name__)
@@ -86,6 +87,19 @@ class Notifier:
         rel = Path(path).resolve().relative_to(self.data_dir.resolve()).as_posix()
         return media_url(self.cfg.public_base_url, self.cfg.media_signing_secret, rel,
                          self.cfg.media_link_hours)
+
+    def alert(self, body: str, picture: Path | None = None, level: int = 3) -> int:
+        """Send an alert the way its .env alert level says: 0 nothing, 1 text only,
+        2 email only, 3 text and email. Returns how many texts Twilio accepted."""
+        sms, email = alert_channels(level)
+        if sms:
+            return self.text(body, picture, email=email)
+        if email:
+            link = self.link_for(picture)
+            self.email(body, picture, [("Picture", link)] if link else None)
+        else:
+            log.info("Alert not sent (alert level 0): %s", body)
+        return 0
 
     def text(self, body: str, picture: Path | None = None, numbers: list[str] | None = None,
              accepted: list[str] | None = None, email: bool = True) -> int:

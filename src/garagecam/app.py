@@ -18,7 +18,7 @@ from . import sysinfo
 from .alarm import AlarmManager
 from .clipjoin import join_clips
 from .camera import Camera, MotionDetector, NoCamera, make_camera
-from .config import Config
+from .config import Config, alert_channels
 from .gpio import PIR, POWER_POLL_SEC, Siren, SirenPower, SupplyPower
 from .health import Health, explain
 from .notify import Notifier
@@ -389,12 +389,17 @@ class GarageCam:
         except Exception:
             log.exception("Couldn't log the temperature event")
         take_picture = lambda: self.snapshot(ev.kind)  # noqa: E731
+        level = self.cfg.temp_alert_level
         if ev.escalate:
-            # Siren first; the picture and texts follow in the background.
-            self.alarm.trigger(ev.kind, ev.message, take_picture)
-        else:
-            threading.Thread(target=lambda: self.notifier.text(ev.message, take_picture()),
+            # Siren first; the picture and texts follow in the background. The
+            # alert level picks text and/or email; calls and siren have their own
+            # switches (CALLS_ENABLED, SIREN_ENABLED).
+            self.alarm.trigger(ev.kind, ev.message, take_picture, level=level)
+        elif level:
+            threading.Thread(target=lambda: self.notifier.alert(ev.message, take_picture(), level),
                              name="temp-text", daemon=True).start()
+        else:
+            log.info("Temperature alert not sent (TEMP_ALERT_LEVEL=0)")
 
     # ------------------------------------------------------------------ motion
 
@@ -458,15 +463,17 @@ class GarageCam:
                 self._stop.wait(5)
             self._stop.wait(0.2)
 
-    # Motion alerts come in three stages (John's plan, 2026-12-13), each a text and
-    # an email: 1) right away, with a picture and the live link; 2) once the first
+    # Motion alerts come in three stages (John's plan, 2026-12-13), each sent as
+    # MOTION_ALERT_LEVEL says (1 text, 2 email, 3 both; 0 none): 1) right away, with a picture and the live link; 2) once the first
     # FIRST_CLIP_SEC of video are recorded, a link to that short clip; 3) when the
     # motion has stopped for CLIP_POST_SEC (or after CLIP_MAX_SEC), a link to the
     # full clip. Clips outside an alert (the cooldown) are saved without messages.
 
     def _start_clip(self, now: float) -> None:
         clip = self.storage.clip_path()
-        alert = now - self.last_motion_text >= self.cfg.motion_text_cooldown_min * 60
+        # MOTION_ALERT_LEVEL=0: clips are still saved, but no alerts go out.
+        alert = (self.cfg.motion_alert_level > 0
+                 and now - self.last_motion_text >= self.cfg.motion_text_cooldown_min * 60)
         ev = None
         record = clip
         if alert:
@@ -519,9 +526,10 @@ class GarageCam:
     def _motion_alert(self, ev: "MotionEvent") -> None:
         picture = self.snapshot("motion")
         body = f"Motion in the garage at {ev.when}.{self._live()}"
-        if self.cfg.siren_enabled:
+        level = self.cfg.motion_alert_level
+        if self.cfg.siren_enabled and alert_channels(level)[0]:
             body += " Reply SIREN to sound the siren."
-        self._queue_message(self.notifier.text, body, picture)
+        self._queue_message(self.notifier.alert, body, picture, level)
 
     @staticmethod
     def _usable(path: Path | None) -> bool:
@@ -536,7 +544,8 @@ class GarageCam:
             log.info("No first clip to send for %s", ev.full.name)
             return
         secs = round(self.cfg.first_clip_sec)
-        self.notifier.text(f"Garage motion at {ev.when}: first {secs} seconds. Clip: {link}{self._live()}")
+        self.notifier.alert(f"Garage motion at {ev.when}: first {secs} seconds. Clip: {link}{self._live()}",
+                            level=self.cfg.motion_alert_level)
 
     def _full_clip_message(self, ev: "MotionEvent") -> None:
         clip, label = self._finish_clip(ev)
@@ -551,7 +560,7 @@ class GarageCam:
                     f"{self.cfg.motion_text_cooldown_min:g} min pause.")
         else:
             body = f"Garage motion from {ev.when} has stopped ({took}). {label}: {link}{self._live()}"
-        self.notifier.text(body)
+        self.notifier.alert(body, level=self.cfg.motion_alert_level)
 
     def _finish_clip(self, ev: "MotionEvent") -> tuple[Path | None, str]:
         """Make the full clip file. Returns it and a label, or (None, "") if no

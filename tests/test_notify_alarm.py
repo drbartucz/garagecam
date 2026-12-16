@@ -23,10 +23,16 @@ def test_twiml_escapes():
 
 class FakeNotifier:
     def __init__(self):
-        self.texts, self.calls = [], []
+        self.texts, self.calls, self.emails = [], [], []
 
     def text(self, body, picture=None, numbers=None, accepted=None, email=True):
         self.texts.append(body)
+
+    def alert(self, body, picture=None, level=3):
+        if level & 1:
+            self.texts.append(body)
+        if level & 2:
+            self.emails.append(body)
 
     def call(self, number, message, alarm_id):
         self.calls.append(number)

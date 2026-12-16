@@ -40,6 +40,14 @@ def _int(value: str | None, default: int | None) -> int | None:
     return int(value, 0)  # base 0 allows 0x76 for I2C addresses
 
 
+ALERT_LEVELS = {0: "no alerts", 1: "text only", 2: "email only", 3: "text and email"}
+
+
+def alert_channels(level: int) -> tuple[bool, bool]:
+    """(text, email) for an alert level: 0 none, 1 text, 2 email, 3 both."""
+    return bool(level & 1), bool(level & 2)
+
+
 def parse_phone_numbers(raw: str | None) -> list[str]:
     """Parse a comma or semicolon separated list of E.164 numbers."""
     if not raw:
@@ -120,6 +128,9 @@ class Config:
     motion_pixel_threshold: int = 25
     motion_area_pct: float = 1.0
     motion_text_cooldown_min: float = 10.0
+    # Alert levels: 0 = no alerts, 1 = text only, 2 = email only, 3 = text and email
+    motion_alert_level: int = 1
+    temp_alert_level: int = 3
     clip_pre_sec: float = 5.0
     clip_post_sec: float = 30.0
     clip_max_sec: float = 300.0
@@ -203,6 +214,8 @@ class Config:
             motion_pixel_threshold=_int(g("MOTION_PIXEL_THRESHOLD"), 25),
             motion_area_pct=_float(g("MOTION_AREA_PCT"), 1.0),
             motion_text_cooldown_min=_float(g("MOTION_TEXT_COOLDOWN_MIN"), 10.0),
+            motion_alert_level=_int(g("MOTION_ALERT_LEVEL"), 1),
+            temp_alert_level=_int(g("TEMP_ALERT_LEVEL"), 3),
             clip_pre_sec=_float(g("CLIP_PRE_SEC"), 5.0),
             clip_post_sec=_float(g("CLIP_POST_SEC"), 30.0),
             clip_max_sec=_float(g("CLIP_MAX_SEC"), 300.0),
@@ -247,6 +260,9 @@ class Config:
                 problems.append("ALERT_PHONE_NUMBERS needs at least one number")
         if self.public_base_url and not self.media_signing_secret:
             problems.append("MEDIA_SIGNING_SECRET is required when PUBLIC_BASE_URL is set")
+        for name in ("motion_alert_level", "temp_alert_level"):
+            if getattr(self, name) not in ALERT_LEVELS:
+                problems.append(f"{name.upper()} must be 0 (none), 1 (text), 2 (email) or 3 (both)")
         if self.smtp_host and self.alert_emails:
             if self.smtp_security not in {"starttls", "ssl", "none"}:
                 problems.append("SMTP_SECURITY must be starttls, ssl or none")

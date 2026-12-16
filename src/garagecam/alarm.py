@@ -51,6 +51,7 @@ class AlarmState:
     call_rounds: int = 0
     siren_off_ok: bool | None = None  # did the relay take OFF when this alarm was acknowledged
     history: list[str] = field(default_factory=list)
+    level: int = 3  # alert level for this alarm's messages: 1 text, 2 email, 3 both, 0 none
 
 
 class AlarmManager:
@@ -68,38 +69,43 @@ class AlarmManager:
     def active(self) -> bool:
         return self.current is not None and self.current.acknowledged_at is None
 
-    def trigger(self, reason: str, message: str, picture=None) -> AlarmState:
+    def trigger(self, reason: str, message: str, picture=None, level: int = 3) -> AlarmState:
         """Start the alarm. The siren turns on right away; the text (with a picture,
         if one can be taken) and the calls run in the background, so a slow camera
         or Twilio never holds up the siren. picture is a Path, or a function that
-        takes one and returns a Path or None."""
+        takes one and returns a Path or None. level (TEMP_ALERT_LEVEL) says whether
+        this alarm's messages go by text, email, both or neither; it doesn't touch
+        the siren or the calls, which have their own switches."""
         with self._lock:
             if self.active:
                 # Already escalating: just tell everyone what changed.
                 self.current.history.append(message)
                 state, new = self.current, False
             else:
-                state = AlarmState(secrets.token_urlsafe(8), reason, message, time.time())
+                state = AlarmState(secrets.token_urlsafe(8), reason, message, time.time(), level=level)
                 self.current, new = state, True
                 # Under the lock, so an Acknowledge can't land between the alarm
                 # starting and the siren turning on and leave the siren sounding.
                 siren_ok = self.siren.on() if self.siren.enabled else None
         if not new:
-            self._background(self._send_text, message + " Alarm still active.", picture)
+            self._background(self._send_text, message + " Alarm still active.", picture, state.level)
             return state
 
         self.events_log("alarm", reason=reason, message=message, alarm_id=state.id)
         how = []
         if self.cfg.calls_enabled and self.cfg.call_numbers:
             how.append("press 1 on the call")
-        how.append("reply OK")
+        if level & 1:  # texts go out, so a reply can silence it
+            how.append("reply OK")
+        else:  # email only: no text to reply to
+            how.append("press Acknowledge on the live view page")
         body = f"{message} To silence: {' or '.join(how)}."
         if siren_ok is False and getattr(self.siren, "state", "") == "uncertain":
             body += (" The siren relay is faulty (it didn't take an earlier OFF), so the siren "
                      "may or may not be sounding.")
         elif siren_ok is False:
             body += " The siren relay is not working, so the siren is NOT sounding."
-        self._background(self._send_text, body, picture)
+        self._background(self._send_text, body, picture, level)
         if self.cfg.calls_enabled and self.cfg.call_numbers:
             self._wake.clear()
             self._background(self._call_loop, state, name="alarm-calls")
@@ -109,11 +115,14 @@ class AlarmManager:
     def _background(target, *args, name: str = "alarm-text") -> None:
         threading.Thread(target=target, args=args, name=name, daemon=True).start()
 
-    def _send_text(self, body: str, picture=None) -> None:
+    def _send_text(self, body: str, picture=None, level: int = 3) -> None:
+        if not level:
+            log.info("Alarm message not sent (alert level 0): %s", body)
+            return
         if callable(picture):
             picture = run_with_deadline(picture, PICTURE_TIMEOUT_SEC, "alarm picture")
         try:
-            self.notifier.text(body, picture)
+            self.notifier.alert(body, picture, level)
         except Exception:
             log.exception("Alarm text failed")
 
@@ -130,8 +139,9 @@ class AlarmManager:
             self._wake.wait(self.cfg.call_repeat_min * 60)
         if state.acknowledged_at is None:
             log.error("Alarm %s: gave up calling after %d rounds", state.id, state.call_rounds)
-            self.notifier.text("Garage alarm calls have stopped after "
-                               f"{state.call_rounds} rounds with no answer. Alarm is still unacknowledged.")
+            self._send_text("Garage alarm calls have stopped after "
+                            f"{state.call_rounds} rounds with no answer. Alarm is still unacknowledged.",
+                            level=state.level)
 
     def acknowledge(self, by: str, alarm_id: str | None = None) -> bool:
         with self._lock:
@@ -143,7 +153,8 @@ class AlarmManager:
             off_ok = self._ack_locked(state, by)
         self._wake.set()
         self.events_log("alarm_ack", alarm_id=state.id, by=by)
-        self.notifier.text(f"Garage alarm acknowledged by {by}. {self._siren_off_words(off_ok)}, calls stopped.")
+        self._send_text(f"Garage alarm acknowledged by {by}. {self._siren_off_words(off_ok)}, calls stopped.",
+                        level=state.level)
         return True
 
     def _ack_locked(self, state: AlarmState, by: str) -> bool:
@@ -196,8 +207,8 @@ class AlarmManager:
         if what == "alarm":
             self._wake.set()
             self.events_log("alarm_ack", alarm_id=state.id, by=by)
-            self.notifier.text(f"Garage alarm acknowledged by {by}. "
-                               f"{self._siren_off_words(off_ok)}, calls stopped.")
+            self._send_text(f"Garage alarm acknowledged by {by}. "
+                            f"{self._siren_off_words(off_ok)}, calls stopped.", level=state.level)
         else:
             self.events_log("siren_off", by=by, relay_ok=off_ok)
             self.notifier.text(f"Garage siren turned off by {by}." if off_ok else
